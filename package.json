@@ -65,7 +65,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",
 		"@continuous-excellence/tagger": "3.9.8",
-		"@playwright/test": "^1.65.1",
+		"@playwright/test": "^1.65.2",
 		"@types/node": "^26.6.11",
 		"tar-stream": "^3.3.0",
 		"typescript": "^7.0.2",
