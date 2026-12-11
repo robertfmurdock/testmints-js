@@ -1,8 +1,8 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
 	test: {
 		expect: { requireAssertions: true },
-		exclude: ["test/**/*.spec.ts"],
+		exclude: [...configDefaults.exclude, "test/**/*.spec.ts"],
 	},
 });
