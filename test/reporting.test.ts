@@ -132,6 +132,10 @@ test(
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = resolve(".testmints-health-fixture");
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
 			scope.defer("health fixture artifacts", () =>
 				rm(outputDir, { recursive: true, force: true }),
 			);
@@ -144,9 +148,9 @@ test(
 				`producer-${process.pid}-${threadId}.ndjson`,
 			);
 			await mkdir(blockedFile);
-			return { context, sink: new NdjsonEventSink(context) };
+			return { context, sink: new NdjsonEventSink(context), reportingError };
 		},
-		exercise: async ({ context, sink }) => {
+		exercise: async ({ context, sink, reportingError }) => {
 			const emission = sink.emit({
 				v: 1,
 				kind: "attempt.start",
@@ -165,11 +169,16 @@ test(
 			await completeManifest(context, "complete");
 			return {
 				error,
+				reportingError,
 				manifest: await readManifest(resolve(context.outputDir, context.runId)),
 			};
 		},
-		verify: ({ error, manifest }) => {
+		verify: ({ error, manifest, reportingError }) => {
 			expect(error).toBeDefined();
+			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
+				"Testmints reporting could not write a phase event.",
+				error,
+			);
 			expect(manifest.status).toBe("incomplete");
 			expect(manifest.failureFiles).toEqual([
 				`producer-${process.pid}-${threadId}.failure.json`,
