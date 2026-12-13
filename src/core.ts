@@ -48,10 +48,7 @@ export interface PhaseEndedEvent extends EventBase {
 }
 
 export type TestmintEvent =
-	| AttemptStartedEvent
-	| AttemptEndedEvent
-	| PhaseStartedEvent
-	| PhaseEndedEvent;
+	AttemptStartedEvent | AttemptEndedEvent | PhaseStartedEvent | PhaseEndedEvent;
 
 type EventPayload =
 	| Omit<AttemptStartedEvent, keyof EventBase>
@@ -139,13 +136,7 @@ export interface SharedTools {
 }
 
 type RegistrationPrimitive =
-	| undefined
-	| null
-	| boolean
-	| number
-	| string
-	| bigint
-	| symbol;
+	undefined | null | boolean | number | string | bigint | symbol;
 
 // Explicit mint type arguments leave the registrar result at its default.
 // Keep ordinary synchronous return values without the permissive plain void rule.
