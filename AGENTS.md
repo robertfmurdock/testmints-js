@@ -6,6 +6,15 @@ decision. It is the short source of truth for the project’s values and working
 Run `npm run check` before declaring changes to code, tests, or build configuration complete.
 For reviews, planning, and prose-only edits, run checks when they help answer the task.
 
+## Executable examples
+
+When available, use the `$testmints` skill when designing, writing, reviewing, or refactoring
+tests and when defining acceptance evidence for work cards. Apply it while choosing the
+scenario and again when checking which assertion would catch a plausible regression.
+
+Our tests should demonstrate the practices we recommend to callers. If a real example
+exposes a gap in the skill, describe the example and the missing guidance for upstream review.
+
 ## Work cards
 
 Track reviewed work in Git with [Work Cards](https://github.com/robertfmurdock/ze-great-tools).
