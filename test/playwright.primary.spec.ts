@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { test as base, expect } from "@playwright/test";
 
 import { createMint, mint } from "../src/playwright.js";
-
-async function captureError(action: () => Promise<void>): Promise<unknown> {
-	try {
-		await action();
-	} catch (error) {
-		return error;
-	}
-	throw new Error("Expected the definition to fail.");
-}
+import { captureOutcome, failureOf } from "./capture-outcome.js";
 
 const test = base.extend<{ lifecycle: { calls: string[] } }>({
 	lifecycle: async (
@@ -34,6 +27,80 @@ const test = base.extend<{ lifecycle: { calls: string[] } }>({
 		]);
 	},
 });
+
+test("a member link preserves the plus sign in the lookup address", ({
+	page,
+}) =>
+	mint({
+		setup: async () => {
+			const email = "ada+reports@example.test";
+			await page.setContent(
+				`<a href="/members?email=${encodeURIComponent(email)}">View member</a>`,
+			);
+			return { link: page.getByRole("link", { name: "View member" }), email };
+		},
+		exercise: ({ link }) => link.getAttribute("href"),
+		verify: (href, { email }) => {
+			assert.ok(href);
+			const url = new URL(href, "https://directory.example.test");
+			expect(url.pathname).toBe("/members");
+			assert.equal(url.searchParams.get("email"), email);
+		},
+	}));
+
+test("editing a member name replaces the previous value", ({ page }) =>
+	mint({
+		setup: async () => {
+			await page.setContent('<label>Display name <input value="Ada"></label>');
+			return { field: page.getByLabel("Display name"), name: "Ada Lovelace" };
+		},
+		exercise: ({ field, name }) => field.fill(name),
+		verify: async (result, { field, name }) => {
+			expect(result).toBeUndefined();
+			await expect(field).toHaveValue(name);
+		},
+	}));
+
+test("a downloaded member report stays on disk through verification", ({
+	page,
+}) =>
+	mint({
+		setup: async () => {
+			const filename = "members.csv";
+			const contents = "name\nAda\nGrace\n";
+			await page.setContent(
+				`<a download="${filename}" href="data:text/csv,${encodeURIComponent(contents)}">Export members</a>`,
+			);
+			return {
+				link: page.getByRole("link", { name: "Export members" }),
+				filename,
+				contents,
+			};
+		},
+		exercise: ({ link }, { scope }) =>
+			scope.using(
+				"member report",
+				async () => {
+					const [download] = await Promise.all([
+						page.waitForEvent("download"),
+						link.click(),
+					]);
+					return download;
+				},
+				(download) => download.delete(),
+			),
+		verify: async (download, { filename, contents }) => {
+			expect(download.suggestedFilename()).toBe(filename);
+			expect(await readFile(await download.path(), "utf8")).toBe(contents);
+		},
+	}));
+
+test("a truncated profile response fails JSON decoding", () =>
+	mint({
+		setup: () => new Response('{"name":"Ada"'),
+		exercise: (response) => captureOutcome(() => response.json()),
+		verify: (outcome) => expect(failureOf(outcome)).toBeInstanceOf(SyntaxError),
+	}));
 
 test("definition validation rejects malformed definitions as the test begins", async () => {
 	await expect(
@@ -88,7 +155,7 @@ test("the Playwright adapter awaits setup, exercise, verify, and teardown in ord
 
 test("a setup failure skips later phases and releases owned resources in reverse order", async () => {
 	const calls: string[] = [];
-	const error = await captureError(() =>
+	const outcome = await captureOutcome(() =>
 		mint({
 			setup: async ({ scope }) => {
 				await scope.using(
@@ -108,13 +175,13 @@ test("a setup failure skips later phases and releases owned resources in reverse
 			teardown: () => calls.push("teardown"),
 		}),
 	);
-	expect(error).toMatchObject({ message: "setup failed" });
+	expect(failureOf(outcome)).toMatchObject({ message: "setup failed" });
 	expect(calls).toEqual(["release:second", "release:first"]);
 });
 
 test("an exercise failure skips verification but runs teardown and resource cleanup", async () => {
 	const calls: string[] = [];
-	const error = await captureError(() =>
+	const outcome = await captureOutcome(() =>
 		mint({
 			setup: async ({ scope }) => ({
 				resource: await scope.using(
@@ -131,7 +198,7 @@ test("an exercise failure skips verification but runs teardown and resource clea
 			teardown: ({ resource }) => calls.push(`teardown:${resource}`),
 		}),
 	);
-	expect(error).toMatchObject({ message: "exercise failed" });
+	expect(failureOf(outcome)).toMatchObject({ message: "exercise failed" });
 	expect(calls).toEqual(["exercise", "teardown:fixture", "release:fixture"]);
 });
 
@@ -139,7 +206,7 @@ test("a verification failure retains teardown and release failures", async () =>
 	const primary = new Error("primary");
 	const teardown = new Error("teardown");
 	const cleanup = new Error("cleanup");
-	const error = await captureError(() =>
+	const outcome = await captureOutcome(() =>
 		mint({
 			setup: async ({ scope }) => {
 				await scope.using(
@@ -160,9 +227,9 @@ test("a verification failure retains teardown and release failures", async () =>
 			},
 		}),
 	);
-	expect(error).toBeInstanceOf(AggregateError);
-	if (error instanceof AggregateError)
-		expect(error.errors).toEqual([primary, teardown, cleanup]);
+	const error = failureOf(outcome);
+	assert.ok(error instanceof AggregateError);
+	expect(error.errors).toEqual([primary, teardown, cleanup]);
 });
 
 test("deferred cleanup follows explicit teardown exactly once", () => {
@@ -201,62 +268,6 @@ test("active phases share a signal while cleanup receives a fresh signal", () =>
 		expect(cleanup?.aborted).toBe(false);
 	});
 });
-
-test("ordinary Playwright and Node assertions stay in verification", () =>
-	mint({
-		setup: () => ({ left: 20, right: 22 }),
-		exercise: ({ left, right }) => left + right,
-		verify: (output) => {
-			expect(output).toBe(42);
-			assert.equal(output, 42);
-		},
-	}));
-
-test("command-style exercises can return undefined", () =>
-	mint({
-		setup: (): { messages: string[] } => ({ messages: [] }),
-		exercise: ({ messages }) => {
-			messages.push("welcome");
-		},
-		verify: (output, { messages }) => {
-			expect(output).toBeUndefined();
-			expect(messages).toEqual(["welcome"]);
-		},
-	}));
-
-test("an acquired resource stays available through verification", () =>
-	mint({
-		setup: () => ({ memberName: "Ada" }),
-		exercise: ({ memberName }, { scope }) =>
-			scope.using(
-				"exported report",
-				() => ({ text: `Member: ${memberName}`, removed: false }),
-				(report) => {
-					report.removed = true;
-				},
-			),
-		verify: (report) => {
-			expect(report.text).toContain("Ada");
-			expect(report.removed).toBe(false);
-		},
-	}));
-
-test("expected rejection remains data for ordinary verification", () =>
-	mint({
-		setup: () => "expired-token",
-		exercise: async (token) => {
-			try {
-				if (token === "expired-token") throw new Error("expired");
-				return { ok: true as const, value: "authenticated" };
-			} catch (error) {
-				return { ok: false as const, error };
-			}
-		},
-		verify: (outcome) => {
-			expect(outcome.ok).toBe(false);
-			if (!outcome.ok) expect(outcome.error).toBeInstanceOf(Error);
-		},
-	}));
 
 let preparations = 0;
 const sharedMarkupMint = createMint({
@@ -375,7 +386,7 @@ test("template diagnostics run after scenario cleanup and retain the verificatio
 			},
 		},
 	});
-	const error = await captureError(() =>
+	const outcome = await captureOutcome(() =>
 		workspaceMint({
 			setup: async ({ token }, { scope }) => ({
 				expectedName: "Ada",
@@ -392,9 +403,9 @@ test("template diagnostics run after scenario cleanup and retain the verificatio
 			teardown: () => events.push("save scenario log"),
 		}),
 	);
-	expect(error).toBeInstanceOf(AggregateError);
-	if (error instanceof AggregateError)
-		expect(error.errors).toEqual([failedVerification, failedDiagnostics]);
+	const error = failureOf(outcome);
+	assert.ok(error instanceof AggregateError);
+	expect(error.errors).toEqual([failedVerification, failedDiagnostics]);
 	expect(events).toEqual([
 		"save scenario log",
 		"close profile editor",

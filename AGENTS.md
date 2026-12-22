@@ -15,6 +15,9 @@ scenario and again when checking which assertion would catch a plausible regress
 Our tests should demonstrate the practices we recommend to callers. If a real example
 exposes a gap in the skill, describe the example and the missing guidance for upstream review.
 
+Before declaring a change complete, [read the affected suite in order](docs/project-philosophy.md#review-tests-as-documentation)
+as someone discovering the feature and assess both what the examples teach and what they prove.
+
 ## Work cards
 
 Track reviewed work in Git with [Work Cards](https://github.com/robertfmurdock/ze-great-tools).

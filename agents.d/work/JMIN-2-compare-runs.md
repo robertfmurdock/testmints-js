@@ -12,7 +12,7 @@ Let a maintainer tell whether setup became cheaper for the same workload.
 
 ## Flow
 
-A maintainer removes a wait from setup. In a second scenario the same wait moves into exercise. Use [JMIN-1](JMIN-1-read-run.md) in a local script to show workload differences first, then rank comparable attempts by setup change with before, after, signed delta and adjacent phase costs.
+A maintainer removes a wait from setup. In a second scenario the same wait moves into exercise. Use [JMIN-1](../work_completed/JMIN-1-read-run.md) in a local script to show workload differences first, then rank comparable attempts by setup change with before, after, signed delta and adjacent phase costs.
 
 ## Constraints and acceptance evidence
 

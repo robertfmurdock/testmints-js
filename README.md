@@ -13,22 +13,27 @@ runner-independent executor, Vitest and Playwright Test registration, and opt-in
 streams. Task groups and additional runners are intentionally not available yet; cancellation
 guarantees remain runner-specific.
 
-The test suite is first-class usage documentation: each test should show a realistic scenario while
-also proving the library behavior it relies on.
+A test can start with a single input. Here the encoded plus sign matters because an unescaped
+`+` in a query string becomes a space.
 
 ```ts
 import { expect, test } from "vitest";
 import { mint } from "@continuous-excellence/testmints-js/vitest";
 
 test(
-	"15 produces FizzBuzz",
+	"a member lookup preserves the plus sign in an email address",
 	mint({
-		setup: () => 15,
-		exercise: (input) => fizzBuzz(input),
-		verify: (output) => expect(output).toBe("FizzBuzz"),
+		setup: () => "email=ada%2Breports%40example.test",
+		exercise: (query) => new URLSearchParams(query).get("email"),
+		verify: (email) => expect(email).toBe("ada+reports@example.test"),
 	}),
 );
 ```
+
+The [Vitest examples](test/mint.test.ts) go from this lookup to opening a report. The
+[Playwright examples](test/playwright.primary.spec.ts) show how to download one. Both pair
+acquisition with cleanup in `scope.using()` so verification can still read the file, even
+though the function that opened it has returned.
 
 `mint` validates the complete definition when the test file is collected, while keeping Vitest's
 `test` or `it` call visible to test explorers and source scanners. When an explicit callback is
@@ -101,7 +106,8 @@ test(
 		}),
 		exercise: ({ account, displayName }) =>
 			updateProfile(account.id, { displayName }),
-		verify: (profile) => expect(profile.displayName).toBe("Ada"),
+		verify: (profile, { displayName }) =>
+			expect(profile.displayName).toBe(displayName),
 	}),
 );
 ```
@@ -149,6 +155,42 @@ export default defineConfig({
 	],
 });
 ```
+
+## Read saved runs from Node
+
+Use the same reader as `testmints inspect` in a standalone TypeScript script. Reading a directory
+doesn't start Vitest or Playwright.
+
+```ts
+import { readRun } from "@continuous-excellence/testmints-js/node";
+
+const run = await readRun(".testmints/run-…");
+for (const diagnostic of run.diagnostics) console.error(diagnostic);
+for (const attempt of run.attempts) {
+	const verify = attempt.phases.find((phase) => phase.phase === "verify");
+	console.log(
+		attempt.title,
+		attempt.attemptId,
+		attempt.status,
+		verify?.status,
+		verify?.durationMs,
+	);
+}
+```
+
+Each attempt includes its ordered events, completed or skipped phases, and explicitly matched
+runner results. Runner-only attempts have no phases or producer ID. Results without an attempt
+ID stay in `run.testResults`. A failed hook can therefore appear on the test even when its
+Testmints phases passed.
+
+Check both `run.failed` and `run.incomplete` to reproduce the inspector's exit decision.
+An unreadable or unsupported manifest rejects the call. Damaged event streams leave valid
+records available with diagnostics. An interrupted phase has no end record or measured duration.
+
+The [reader tests](test/read-run.test.ts) show how to find a verification time, identify a retry,
+and recognize an interrupted attempt. The [ranking example](https://github.com/robertfmurdock/testmints-js/blob/HEAD/examples/rank.mts)
+sorts passing attempts by verification time, fastest first. It refuses incomplete runs and
+excludes tests with an unattributed failure.
 
 ## Development
 

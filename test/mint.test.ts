@@ -1,164 +1,165 @@
 import assert from "node:assert/strict";
-
+import { open, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "vitest";
-
-import { executeDefinition, validateDefinition } from "../src/index.js";
-
+import {
+	executeDefinition,
+	type ResourceScope,
+	validateDefinition,
+} from "../src/index.js";
 import { mint, runMint } from "../src/vitest.js";
-
-type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
-
-async function captureOutcome<T>(
-	action: () => T | PromiseLike<T>,
-): Promise<Outcome<T>> {
-	try {
-		return { ok: true, value: await action() };
-	} catch (error) {
-		return { ok: false, error };
-	}
-}
-
-function mintUnknown(candidate: unknown) {
-	// JavaScript callers can pass any value; this test verifies the runtime boundary.
-	// @ts-expect-error The public TypeScript API correctly refuses unknown input.
-	return mint(candidate);
-}
+import { captureOutcome, failureOf } from "./capture-outcome.js";
+import { temporaryDirectory } from "./temporary-directory.js";
 
 test(
-	"mint validates malformed definitions when its callback is created",
+	"a member lookup preserves the plus sign in an email address",
 	mint({
-		setup: () => ({ setup: () => undefined, exercise: () => undefined }),
-		exercise: (definition) => captureOutcome(() => mintUnknown(definition)),
-		verify: (outcome) => {
-			expect(outcome.ok).toBe(false);
-			if (outcome.ok) throw new Error("Expected definition validation to fail");
-			expect(outcome.error).toBeInstanceOf(TypeError);
-			expect(outcome.error).toMatchObject({
-				message: "Testmint definition requires a callable verify phase.",
+		setup: () => "email=ada%2Breports%40example.test",
+		exercise: (query) => new URLSearchParams(query).get("email"),
+		verify: (email) => expect(email).toBe("ada+reports@example.test"),
+	}),
+);
+
+test(
+	"a report is ready to read when the write completes",
+	mint({
+		setup: async ({ scope }) => ({
+			path: await reportPath(scope),
+			member: "Zoë",
+		}),
+		exercise: ({ path, member }) => writeFile(path, member, "utf8"),
+		verify: async (result, { path, member }) => {
+			expect(result).toBeUndefined();
+			expect(await readFile(path, "utf8")).toBe(member);
+		},
+	}),
+);
+
+test(
+	"an open report stays readable through verification",
+	mint({
+		setup: async ({ scope }) => {
+			const path = await reportPath(scope);
+			const text = "Member: Ada";
+			await writeFile(path, text);
+			return { path, text };
+		},
+		exercise: ({ path }, { scope }) =>
+			scope.using(
+				"member report",
+				() => open(path, "r"),
+				(file) => file.close(),
+			),
+		verify: async (file, { text }) =>
+			expect(await file.readFile("utf8")).toBe(text),
+	}),
+);
+
+test(
+	"opening a missing report identifies the requested file",
+	mint({
+		setup: ({ scope }) => reportPath(scope),
+		exercise: (path) => captureOutcome(() => readFile(path, "utf8")),
+		verify: (outcome, path) => {
+			expect(outcome).toMatchObject({
+				ok: false,
+				error: { code: "ENOENT", path },
 			});
 		},
 	}),
 );
 
+async function reportPath(scope: ResourceScope) {
+	const directory = await temporaryDirectory(scope, "member reports");
+	return join(directory, "members.txt");
+}
+
 test(
-	"ordinary Vitest assertions stay in verify",
+	"teardown flushes the welcome email before the attempt completes",
 	mint({
-		setup: () => 15,
-		exercise: (input) =>
-			input % 3 === 0 && input % 5 === 0 ? "FizzBuzz" : String(input),
-		verify: (output) => expect(output).toBe("FizzBuzz"),
+		setup: async ({ scope }) => {
+			const directory = await temporaryDirectory(scope, "outgoing mail");
+			const outbox = join(directory, "sent.txt");
+			return {
+				outbox,
+				recipient: "ada@example.test",
+				mailer: recordingMailer(outbox),
+			};
+		},
+		exercise: ({ recipient, mailer }) =>
+			executeDefinition(
+				validateDefinition({
+					setup: () => ({ recipient, mailer }),
+					exercise: ({ recipient, mailer }) => mailer.welcome(recipient),
+					verify: (_, { recipient, mailer }) =>
+						expect(mailer.messages).toEqual([`Welcome ${recipient}`]),
+					teardown: ({ mailer }) => mailer.close(),
+				}),
+			),
+		verify: async (_, { outbox, recipient, mailer }) => {
+			expect(mailer.closed).toBe(true);
+			expect(await readFile(outbox, "utf8")).toBe(`Welcome ${recipient}`);
+		},
 	}),
 );
 
+function recordingMailer(outbox: string) {
+	const messages: string[] = [];
+	return {
+		messages,
+		closed: false,
+		welcome(email: string) {
+			messages.push(`Welcome ${email}`);
+		},
+		async close() {
+			await writeFile(outbox, messages.join("\n"));
+			this.closed = true;
+		},
+	};
+}
+
 test(
-	"Node assertion failures propagate without integration",
+	"a failed Node assertion preserves the actual and expected member names",
 	mint({
-		setup: () => ({ left: 20, right: 22 }),
-		exercise: ({ left, right }) =>
+		setup: () => ({ actual: "Grace", expected: "Ada" }),
+		exercise: ({ actual, expected }) =>
 			captureOutcome(() =>
 				executeDefinition(
 					validateDefinition({
-						setup: () => ({ left, right }),
-						exercise: ({ left, right }) => left + right,
-						verify: (output) => assert.equal(output, 43),
+						setup: () => new Response(actual),
+						exercise: (response) => response.text(),
+						verify: (name) => assert.equal(name, expected),
 					}),
 				),
 			),
-		verify: (outcome) => {
-			// Record this with Vitest even if a broken executor swallows thrown assertions.
+		verify: (outcome, { actual, expected }) => {
+			// Record unexpected success even if a broken executor swallows verification failures.
 			expect.soft(outcome.ok).toBe(false);
-			if (outcome.ok) throw new Error("Expected the Node assertion to fail");
-			expect.soft(outcome.error).toBeInstanceOf(assert.AssertionError);
-			expect.soft(outcome.error).toMatchObject({ actual: 42, expected: 43 });
+			const error = failureOf(outcome);
+			expect.soft(error).toBeInstanceOf(assert.AssertionError);
+			expect.soft(error).toMatchObject({ actual, expected });
 		},
 	}),
 );
 
 test(
-	"expected rejection is data for ordinary verification",
+	"mint rejects a definition missing verification at registration",
 	mint({
-		setup: () => "expired-token",
-		exercise: (token) =>
-			captureOutcome(async () => {
-				if (token === "expired-token") throw new Error("expired");
-				return "authenticated";
+		setup: () => ({ setup: () => undefined, exercise: () => undefined }),
+		exercise: (definition) =>
+			captureOutcome(() => {
+				// @ts-expect-error A JavaScript caller can omit verify.
+				return mint(definition);
 			}),
-		verify: async (outcome) => {
-			expect(outcome.ok).toBe(false);
-			if (outcome.ok) throw new Error("Expected authentication to fail");
-			expect(outcome.error).toBeInstanceOf(Error);
-		},
-	}),
-);
-
-test(
-	"command-style exercises can return undefined",
-	mint({
-		setup: (): { messages: string[] } => ({ messages: [] }),
-		exercise: ({ messages }) => {
-			messages.push("welcome");
-		},
-		verify: (output, { messages }) => {
-			expect(output).toBeUndefined();
-			expect(messages).toEqual(["welcome"]);
-		},
-	}),
-);
-
-test(
-	"an exported report stays available through verification",
-	mint({
-		setup: () => ({ memberName: "Ada" }),
-		exercise: ({ memberName }, { scope }) =>
-			scope.using(
-				"exported report",
-				async () => ({ text: `Member: ${memberName}`, removed: false }),
-				async (report) => {
-					report.removed = true;
-				},
-			),
-		verify: (report, { memberName }) => {
-			expect(report.text).toBe(`Member: ${memberName}`);
-			expect(report.removed).toBe(false);
-		},
-	}),
-);
-
-test(
-	"sending a welcome email closes its mailer during teardown",
-	mint({
-		setup: (): {
-			member: { email: string };
-			mailer: { messages: string[]; closed: boolean };
-		} => ({
-			member: { email: "ada@example.test" },
-			mailer: { messages: [], closed: false },
-		}),
-		exercise: async ({ member, mailer }) => {
-			await executeDefinition(
-				validateDefinition({
-					setup: () => ({ member, mailer }),
-					exercise: ({ member, mailer }) => {
-						mailer.messages.push(`Welcome ${member.email}`);
-					},
-					verify: (_output, { mailer }) =>
-						expect(mailer.messages).toEqual([`Welcome ${member.email}`]),
-					teardown: async ({ mailer }) => {
-						await new Promise<void>((resolve) => setTimeout(resolve, 0));
-						mailer.closed = true;
-					},
-				}),
+		verify: (outcome) => {
+			expect(failureOf(outcome)).toEqual(
+				new TypeError("Testmint definition requires a callable verify phase."),
 			);
-			return mailer;
-		},
-		verify: (mailer, { member }) => {
-			expect(mailer.messages).toEqual([`Welcome ${member.email}`]);
-			expect(mailer.closed).toBe(true);
 		},
 	}),
 );
 
-// This public API accepts the runner-owned context, which the native callback supplies.
+// Only the native callback receives the runner-owned context.
 test("explicit execution uses the active Vitest context", async (context) => {
 	await runMint(
 		{

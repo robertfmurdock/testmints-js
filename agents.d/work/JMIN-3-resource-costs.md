@@ -12,7 +12,7 @@ Let a developer count dashboard launches and find expensive shutdowns without wr
 
 ## Flow
 
-Start one server through `scope.using()`. Query its startup cost using [JMIN-1](JMIN-1-read-run.md), then show shutdown separately. Next acquire two servers with the same label and force them to finish in reverse start order. Finally fail verification and follow both releases.
+Start one server through `scope.using()`. Query its startup cost using [JMIN-1](../work_completed/JMIN-1-read-run.md), then show shutdown separately. Next acquire two servers with the same label and force them to finish in reverse start order. Finally fail verification and follow both releases.
 
 ## Constraints and acceptance evidence
 

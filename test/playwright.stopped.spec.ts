@@ -53,3 +53,10 @@ test.describe("invoice cleanup", () => {
 			verify: (total) => expect(total).toBe(12),
 		}));
 });
+
+test("exports an invoice", () =>
+	mint({
+		setup: () => ({ number: 42 }),
+		exercise: (invoice) => JSON.stringify(invoice),
+		verify: (json, invoice) => expect(JSON.parse(json)).toEqual(invoice),
+	}));

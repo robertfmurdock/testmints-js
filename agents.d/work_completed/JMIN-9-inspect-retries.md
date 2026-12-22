@@ -1,6 +1,6 @@
 # JMIN-9 — Keep earlier failures visible when a retry passes
 
-[Issue #55](https://github.com/robertfmurdock/testmints-js/issues/55) · Supports [JMIN-1](../work/JMIN-1-read-run.md)
+[Issue #55](https://github.com/robertfmurdock/testmints-js/issues/55) · Supports [JMIN-1](JMIN-1-read-run.md)
 
 ## Kind
 

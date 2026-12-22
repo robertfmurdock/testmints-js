@@ -1,6 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "vitest";
-
 import {
 	bindTemplate,
 	createTemplate,
@@ -9,6 +8,7 @@ import {
 	type SharedTools,
 } from "../src/core.js";
 import { mint } from "../src/vitest.js";
+import { captureOutcome, failureOf } from "./capture-outcome.js";
 
 function gate() {
 	let open: () => void = () => undefined;
@@ -52,17 +52,15 @@ test(
 			return { unavailable, events, scenario };
 		},
 		exercise: ({ scenario }) =>
-			Promise.allSettled([executeDefinition(scenario)]),
-		verify: ([outcome], { unavailable, events }) => {
+			captureOutcome(() => executeDefinition(scenario)),
+		verify: (outcome, { unavailable, events }) => {
 			expect(events).toEqual([
 				"open member session",
 				"connect to admin service",
 				"collect member diagnostics",
 				"close member session",
 			]);
-			expect(outcome?.status === "rejected" && outcome.reason).toBe(
-				unavailable,
-			);
+			expect(failureOf(outcome)).toBe(unavailable);
 		},
 	}),
 );
@@ -106,17 +104,17 @@ test(
 			await started.promise;
 			const disposal = template.dispose();
 			const duplicate = template.dispose();
-			const [lateAttempt] = await Promise.allSettled([
+			const lateAttempt = await captureOutcome(() =>
 				executeDefinition(lateRequest),
-			]);
+			);
 			finish.open();
 			await Promise.all([active, disposal, duplicate]);
 			return lateAttempt;
 		},
 		verify: (lateAttempt, { events }) => {
 			expect(lateAttempt).toMatchObject({
-				status: "rejected",
-				reason: { message: "Cannot use a disposed Testmint template." },
+				ok: false,
+				error: { message: "Cannot use a disposed Testmint template." },
 			});
 			expect(events).toEqual(["close request", "close service"]);
 		},
@@ -143,16 +141,16 @@ test(
 			return { events, interruption, scenario };
 		},
 		exercise: ({ scenario, interruption }) =>
-			Promise.allSettled([
+			captureOutcome(() =>
 				executeDefinition(scenario, {
 					executePhase: (phase, callback) => {
 						if (phase === "teardown") throw interruption;
 						return callback();
 					},
 				}),
-			]),
-		verify: (outcomes, { events, interruption }) => {
-			expect(outcomes).toEqual([{ status: "rejected", reason: interruption }]);
+			),
+		verify: (outcome, { events, interruption }) => {
+			expect(failureOf(outcome)).toBe(interruption);
 			expect(events).toEqual(["close request"]);
 		},
 	}),
@@ -241,8 +239,8 @@ test(
 			return { unavailable, closeFailure, events, template, scenario };
 		},
 		exercise: async ({ template, scenario, events }) => {
-			const [first] = await Promise.allSettled([executeDefinition(scenario)]);
-			const [later] = await Promise.allSettled([executeDefinition(scenario)]);
+			const first = await captureOutcome(() => executeDefinition(scenario));
+			const later = await captureOutcome(() => executeDefinition(scenario));
 			const beforeDisposal = [...events];
 			await template.dispose();
 			return { first, later, beforeDisposal };
@@ -252,8 +250,8 @@ test(
 			{ unavailable, closeFailure, events },
 		) => {
 			expect(first).toMatchObject({
-				status: "rejected",
-				reason: { errors: [unavailable, closeFailure] },
+				ok: false,
+				error: { errors: [unavailable, closeFailure] },
 			});
 			expect(later).toEqual(first);
 			expect(beforeDisposal).toEqual(["close service"]);
@@ -516,9 +514,9 @@ test(
 			return { unavailable, calls, scenario };
 		},
 		exercise: ({ scenario }) =>
-			Promise.allSettled([executeDefinition(scenario)]),
-		verify: (outcomes, { unavailable, calls }) => {
-			expect(outcomes).toEqual([{ status: "rejected", reason: unavailable }]);
+			captureOutcome(() => executeDefinition(scenario)),
+		verify: (outcome, { unavailable, calls }) => {
+			expect(failureOf(outcome)).toBe(unavailable);
 			expect(calls).toEqual(["close member-token"]);
 		},
 	}),

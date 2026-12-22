@@ -1,0 +1,195 @@
+import { readFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+import type { PhaseEndedEvent, PhaseStatus, TestmintEvent } from "./core.js";
+import {
+	type RunManifest,
+	type RunnerResultEvent,
+	readManifest,
+} from "./reporting.js";
+
+interface History {
+	testId: string;
+	attemptId: string;
+	title: string;
+	events: TestmintEvent[];
+	results: RunnerResultEvent[];
+}
+
+export interface RunAttempt extends History {
+	producerId: string | undefined;
+	status: PhaseStatus | "incomplete";
+	phases: PhaseEndedEvent[];
+}
+
+export interface SavedRun {
+	manifest: RunManifest;
+	attempts: RunAttempt[];
+	testResults: RunnerResultEvent[];
+	diagnostics: string[];
+	incomplete: boolean;
+	failed: boolean;
+}
+
+function decode(
+	line: string,
+	runId: string,
+): TestmintEvent | RunnerResultEvent {
+	const event: TestmintEvent | RunnerResultEvent = JSON.parse(line);
+	if (event.v !== 1) throw new Error(`Unsupported event version ${event.v}`);
+	if (
+		event.runId !== runId ||
+		typeof event.testId !== "string" ||
+		typeof event.title !== "string" ||
+		typeof event.timestamp !== "string" ||
+		("error" in event &&
+			(typeof event.error?.message !== "string" ||
+				typeof event.error.name !== "string")) ||
+		("status" in event &&
+			!["passed", "failed", "skipped"].includes(event.status))
+	)
+		throw new Error("Invalid event");
+	if (event.kind === "runner.result") {
+		if (
+			!event.status ||
+			(event.attemptId !== undefined && typeof event.attemptId !== "string")
+		)
+			throw new Error("Invalid runner result");
+		return event;
+	}
+	if (
+		typeof event.attemptId !== "string" ||
+		typeof event.producerId !== "string" ||
+		!Number.isSafeInteger(event.seq)
+	)
+		throw new Error("Invalid attempt identity");
+	switch (event.kind) {
+		case "attempt.start":
+			return event;
+		case "attempt.end":
+			if (event.status === "passed" || event.status === "failed") return event;
+			break;
+		case "phase.start":
+		case "phase.end":
+			if (!["setup", "exercise", "verify", "teardown"].includes(event.phase))
+				throw new Error("Invalid phase name");
+			if (event.kind === "phase.start") return event;
+			if (
+				event.status &&
+				Number.isFinite(event.durationMs) &&
+				event.durationMs >= 0 &&
+				(event.reason === undefined || typeof event.reason === "string")
+			)
+				return event;
+	}
+	throw new Error("Invalid event");
+}
+
+function summarize(history: History): RunAttempt {
+	const { events, results } = history;
+	events.sort((a, b) => a.seq - b.seq);
+	const first = events[0];
+	const last = events.at(-1);
+	const phases = events.filter((event) => event.kind === "phase.end");
+	let status: RunAttempt["status"] = results[0]?.status ?? "incomplete";
+	if (first) {
+		status =
+			first.kind === "attempt.start" && last?.kind === "attempt.end"
+				? last.status
+				: "incomplete";
+	}
+	if (
+		status !== "incomplete" &&
+		results.some((result) => result.status === "failed")
+	)
+		status = "failed";
+	return { ...history, producerId: first?.producerId, phases, status };
+}
+
+async function loadManifest(directory: string) {
+	const manifest = await readManifest(directory);
+	if (manifest.v !== 1)
+		throw new Error(`Unsupported manifest version ${manifest.v}`);
+	if (
+		typeof manifest.runId !== "string" ||
+		!["running", "complete", "incomplete"].includes(manifest.status) ||
+		(manifest.verdict !== undefined &&
+			!["passed", "failed", "timedout", "interrupted"].includes(
+				manifest.verdict,
+			)) ||
+		!Array.isArray(manifest.producerFiles) ||
+		!manifest.producerFiles.every(
+			(file) => typeof file === "string" && basename(file) === file,
+		) ||
+		!Array.isArray(manifest.failureFiles) ||
+		!manifest.failureFiles.every((file) => typeof file === "string")
+	)
+		throw new Error("Invalid Testmints manifest");
+
+	return manifest;
+}
+
+async function* readEvents(
+	directory: string,
+	manifest: RunManifest,
+	diagnostics: string[],
+) {
+	for (const file of ["runner.ndjson", ...manifest.producerFiles]) {
+		let text: string;
+		try {
+			text = await readFile(resolve(directory, "events", file), "utf8");
+		} catch (error) {
+			diagnostics.push(`Cannot read ${file}: ${String(error)}`);
+			continue;
+		}
+		for (const [index, line] of text.split("\n").entries()) {
+			if (!line) continue;
+
+			try {
+				yield decode(line, manifest.runId);
+			} catch (error) {
+				diagnostics.push(`${file}:${index + 1}: ${String(error)}`);
+			}
+		}
+	}
+}
+
+/** Read a saved run without loading a runner. An unreadable or unsupported manifest rejects. */
+export async function readRun(directory: string): Promise<SavedRun> {
+	const manifest = await loadManifest(directory);
+	const diagnostics: string[] = [];
+	const histories = new Map<string, History>();
+	const testResults: RunnerResultEvent[] = [];
+	for await (const event of readEvents(directory, manifest, diagnostics)) {
+		const { testId, attemptId, title } = event;
+		if (attemptId === undefined) {
+			if (event.kind === "runner.result") testResults.push(event);
+			continue;
+		}
+
+		const key = JSON.stringify([testId, attemptId]);
+		let history = histories.get(key);
+		if (!history) {
+			history = { testId, attemptId, title, events: [], results: [] };
+			histories.set(key, history);
+		}
+		if (event.kind === "runner.result") history.results.push(event);
+		else history.events.push(event);
+	}
+	const attempts = Array.from(histories.values(), summarize);
+	for (const attempt of attempts) {
+		if (attempt.status === "incomplete")
+			diagnostics.push(
+				`Incomplete attempt ${attempt.attemptId} for ${attempt.testId}`,
+			);
+	}
+	const incomplete =
+		diagnostics.length > 0 ||
+		manifest.status !== "complete" ||
+		manifest.failureFiles.length > 0;
+	const failed =
+		manifest.verdict === undefined
+			? attempts.some((a) => a.status === "failed") ||
+				testResults.some((r) => r.status === "failed")
+			: manifest.verdict !== "passed";
+	return { manifest, attempts, testResults, diagnostics, incomplete, failed };
+}

@@ -29,15 +29,12 @@ export async function captureInspector(directory: string) {
 		const attempts = sections.filter((section) =>
 			section.includes("[attempt "),
 		);
-		const tests = sections.filter((section) => !section.includes("[attempt "));
 		return {
 			exitCode,
 			lines: lines.join("\n"),
 			warnings: errors.mock.calls.flat().join("\n"),
 			attempts,
-			tests,
-			attempt: (id: string) =>
-				attempts.find((section) => section.includes(`[attempt ${id}]`)),
+			tests: sections.filter((section) => !section.includes("[attempt ")),
 		};
 	} finally {
 		output.mockRestore();

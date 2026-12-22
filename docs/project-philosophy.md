@@ -13,7 +13,16 @@ those APIs are the behavior under evidence.
 
 Organize related tests so readers can learn the feature in order. Start with the smallest complete
 example, then build toward cases that introduce additional options, runner behavior, or failure
-handling.
+handling. Let earlier examples teach the concepts that later ones rely on.
+
+Readers should spend their effort understanding the feature. An example about concurrent
+sign-in can assume familiarity with promises. Readers should still see which requests overlap
+and why one sign-in serves both without first learning how the test harness works.
+
+Every example should earn its place. Ask both questions about each test.
+
+- What would someone learn from reading this example?
+- What desirable behavior could we lose without this evidence?
 
 Prefer linear setup, exercise, verification, and teardown. Keep assertions in `verify` whenever the
 scenario permits it. A test can have several assertions when they describe one scenario; do not
@@ -38,6 +47,15 @@ behavioral contract, name a concrete broken implementation the test must detect 
 that it does, using a small reversible fault when practical. Confirm that the intended observable
 assertion fails, not merely setup or an unrelated gate. If the real boundary cannot be exercised,
 record the limitation and the nearest representative evidence.
+
+## Review tests as documentation
+
+Before finishing a change, read the affected suite in order as someone discovering the feature.
+Can you follow the progression, see which relationships determine the outcome, and understand
+why you would want to write your own tests this way?
+
+A test can catch exactly the right mistake and still leave a reader wondering why it matters.
+Review the strength of the evidence and the clarity of the explanation separately.
 
 ## Make tests easy to read and hard to accidentally bypass
 

@@ -1,212 +1,158 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
-import type { ResourceScope } from "../src/index.js";
-import type { RunnerResultEvent } from "../src/reporting.js";
+import type {
+	JSONReport,
+	JSONReportSpec,
+	JSONReportSuite,
+} from "@playwright/test/reporter";
+import { assert, expect, test } from "vitest";
+import type { TestmintEvent } from "../src/index.js";
+import { readManifest } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
+import { captureOutcome, failureOf } from "./capture-outcome.js";
+import {
+	onlyRun,
+	playwrightRetry,
+	recordingIn,
+	runnerResults,
+} from "./saved-runs.js";
+import { temporaryDirectory } from "./temporary-directory.js";
 
 const run = promisify(execFile);
-const artifactRoot = resolve(".testmints-playwright-fixture");
+
+function runPlaywright(directory: string, config: string, ...args: string[]) {
+	return run(
+		process.execPath,
+		[
+			"node_modules/@playwright/test/cli.js",
+			"test",
+			"-c",
+			config,
+			"--output",
+			resolve(directory, "results"),
+			...args,
+		],
+		{ env: { ...process.env, TESTMINTS_PLAYWRIGHT_OUTPUT: directory } },
+	);
+}
 
 test(
-	"the Playwright primary suite records native phases in an inspectable artifact stream",
+	"Playwright records the same phases as native steps and keeps retries on their own workers",
 	mint({
-		setup: ({ scope }) => {
-			scope.defer("Playwright artifacts", () =>
-				rm(artifactRoot, { recursive: true, force: true }),
+		setup: ({ scope }) => temporaryDirectory(scope, "Playwright recordings"),
+		exercise: (directory) =>
+			runPlaywright(directory, "test/playwright.config.ts"),
+		verify: async (_, directory) => {
+			const { manifest, events } = await recordingIn(directory);
+			const report: JSONReport = JSON.parse(
+				await readFile(resolve(directory, "native.json"), "utf8"),
 			);
-			return undefined;
-		},
-		exercise: async () => {
-			await rm(artifactRoot, { recursive: true, force: true });
-			return run("npx", [
-				"playwright",
-				"test",
-				"-c",
-				"test/playwright.config.ts",
-			]);
-		},
-		verify: async () => {
-			const runs = (await readdir(artifactRoot)).filter((entry) =>
-				entry.startsWith("run-"),
-			);
-			expect(runs).toHaveLength(1);
-			const runDirectory = resolve(artifactRoot, runs[0] ?? "");
-			const manifest = JSON.parse(
-				await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
-			) as { status: string; producerFiles: string[] };
-			interface NativeSuite {
-				suites?: NativeSuite[];
-				specs?: {
-					title: string;
-					tests: { results: { steps?: { title: string }[] }[] }[];
-				}[];
-			}
-			const native = JSON.parse(
-				await readFile(resolve(artifactRoot, "native.json"), "utf8"),
-			) as NativeSuite;
-			function specs(suite: NativeSuite): NonNullable<NativeSuite["specs"]> {
-				return [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(specs)];
-			}
-			const nativeScenario = specs(native).find(
-				(spec) =>
-					spec.title ===
-					"the Playwright adapter awaits setup, exercise, verify, and teardown in order",
-			);
-			expect(nativeScenario).toBeDefined();
-			expect(
-				nativeScenario?.tests[0]?.results[0]?.steps?.map((step) => step.title),
-			).toEqual(["setup", "exercise", "verify", "teardown"]);
 			expect(manifest.status).toBe("complete");
-			const events = (
-				await readFile(
-					resolve(runDirectory, "events", manifest.producerFiles[0] ?? ""),
-					"utf8",
-				)
-			)
-				.trim()
-				.split("\n")
-				.map(
-					(line) =>
-						JSON.parse(line) as {
-							attemptId?: string;
-							kind: string;
-							phase?: string;
-							producerId?: string;
-							seq?: number;
-							title?: string;
-						},
-				);
-			const phases = events.map((event) => event.phase).filter(Boolean);
+			const download = nativeScenario(report, "a downloaded member report");
+			const steps = download.tests[0]?.results[0]?.steps?.map(
+				(step) => step.title,
+			);
+			expect(steps).toEqual(["setup", "exercise", "verify", "teardown"]);
+			const phases = events
+				.filter((event) => event.testId === download.id)
+				.filter((event) => event.kind === "phase.start");
+			expect(phases.map((event) => event.phase)).toEqual(steps);
+
+			const retried = nativeScenario(
+				report,
+				"a retry receives a fresh Testmints attempt",
+			);
+			const following = nativeScenario(
+				report,
+				"a Playwright page and custom fixture",
+			);
+			const attempts = events.filter(
+				(event) =>
+					event.testId === retried.id && event.kind === "attempt.start",
+			);
+			expect(attempts).toHaveLength(2);
+			const first = attempts.find((event) => event.attemptId.endsWith("-0"));
+			const retry = attempts.find((event) => event.attemptId.endsWith("-1"));
+			assert.isDefined(first);
+			assert.isDefined(retry);
+			expect(retry.producerId).toBeTruthy();
+			expect(first.producerId).not.toBe(retry.producerId);
 			expect(
-				events.filter((event) => event.kind === "phase.start"),
-			).not.toHaveLength(0);
-			expect(phases).toContain("setup");
-			expect(phases).toContain("exercise");
-			expect(phases).toContain("verify");
-			expect(phases).toContain("teardown");
-			const retryEvents = events.filter((event) =>
-				event.title?.includes("fresh Testmints attempt"),
-			);
-			const retryAttempts = new Set(
-				retryEvents.map((event) => event.attemptId),
-			);
-			expect(retryAttempts.size).toBe(2);
-			expect(new Set(retryEvents.map((event) => event.producerId)).size).toBe(
-				2,
-			);
-			const retry = retryEvents.find((event) =>
-				event.attemptId?.endsWith("-1"),
-			);
-			const fixtureAttempt = events.find((event) =>
-				event.title?.includes("a Playwright page and custom fixture"),
-			);
-			expect(retry?.producerId).toBeDefined();
-			expect(fixtureAttempt?.producerId).toBe(retry?.producerId);
-			const sequencesByProducer = new Map<string, number[]>();
-			for (const event of events) {
-				if (event.producerId === undefined || event.seq === undefined) continue;
-				const sequences = sequencesByProducer.get(event.producerId) ?? [];
-				sequences.push(event.seq);
-				sequencesByProducer.set(event.producerId, sequences);
-			}
-			expect(sequencesByProducer.size).toBeGreaterThan(0);
-			for (const sequences of sequencesByProducer.values()) {
-				expect(sequences).toEqual(sequences.map((_sequence, index) => index));
-			}
+				events.find((event) => event.testId === following.id)?.producerId,
+			).toBe(retry.producerId);
+			expectContinuousSequences(events);
+		},
+	}),
+	15_000,
+);
+
+function nativeScenario(report: JSONReport, title: string) {
+	function specs(suite: JSONReportSuite): JSONReportSpec[] {
+		return [...suite.specs, ...(suite.suites ?? []).flatMap(specs)];
+	}
+	const scenario = report.suites
+		.flatMap(specs)
+		.find((spec) => spec.title.startsWith(title));
+	assert.isDefined(scenario, `Missing Playwright scenario: ${title}`);
+	return scenario;
+}
+
+function expectContinuousSequences(events: TestmintEvent[]) {
+	const producers = new Set(events.map((event) => event.producerId));
+	expect(producers.size).toBeGreaterThan(0);
+	for (const producer of producers) {
+		const sequences = events
+			.filter((event) => event.producerId === producer)
+			.map((event) => event.seq);
+		expect(sequences, producer).toEqual(sequences.map((_, index) => index));
+	}
+}
+
+test(
+	"the Playwright reporter preserves a failed verification and successful teardown",
+	mint({
+		setup: ({ scope }) =>
+			temporaryDirectory(scope, "failed Playwright recording"),
+		exercise: (directory) =>
+			captureOutcome(() =>
+				runPlaywright(
+					directory,
+					"test/playwright.failed.config.ts",
+					"--grep",
+					"records failed verification",
+				),
+			),
+		verify: async (outcome, directory) => {
+			expect(failureOf(outcome)).toMatchObject({ code: 1 });
+			const { manifest, events, results } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			expect(results).toMatchObject([{ status: "failed" }]);
+			expect(
+				events.filter((event) => event.kind === "phase.end"),
+			).toMatchObject([
+				{ phase: "setup", status: "passed" },
+				{ phase: "exercise", status: "passed" },
+				{ phase: "verify", status: "failed" },
+				{ phase: "teardown", status: "passed" },
+			]);
 		},
 	}),
 	15_000,
 );
 
 test(
-	"the Playwright reporter preserves a failed verification and successful teardown",
-	mint({
-		setup: ({ scope }) => {
-			const failedArtifactRoot = resolve(
-				".testmints-playwright-failed-fixture",
-			);
-			scope.defer("failed Playwright artifacts", () =>
-				rm(failedArtifactRoot, { recursive: true, force: true }),
-			);
-			return failedArtifactRoot;
-		},
-		exercise: async (failedArtifactRoot) => {
-			await rm(failedArtifactRoot, { recursive: true, force: true });
-			try {
-				await run("npx", [
-					"playwright",
-					"test",
-					"-c",
-					"test/playwright.failed.config.ts",
-					"--grep",
-					"records failed verification",
-				]);
-				return true;
-			} catch {
-				return false;
-			}
-		},
-		verify: async (passed, failedArtifactRoot) => {
-			expect(passed).toBe(false);
-			const [runId] = await readdir(failedArtifactRoot);
-			const runDirectory = resolve(failedArtifactRoot, runId ?? "");
-			const manifest = JSON.parse(
-				await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
-			) as { producerFiles: string[]; status: string };
-			expect(manifest.status).toBe("complete");
-			const events = (
-				await readFile(
-					resolve(runDirectory, "events", manifest.producerFiles[0] ?? ""),
-					"utf8",
-				)
-			)
-				.trim()
-				.split("\n")
-				.map(
-					(line) =>
-						JSON.parse(line) as {
-							kind: string;
-							phase?: string;
-							status?: string;
-						},
-				);
-			expect(
-				events.some(
-					(event) =>
-						event.kind === "phase.end" &&
-						event.phase === "verify" &&
-						event.status === "failed",
-				),
-			).toBe(true);
-			expect(
-				events.some(
-					(event) =>
-						event.kind === "phase.end" &&
-						event.phase === "teardown" &&
-						event.status === "passed",
-				),
-			).toBe(true);
-		},
-	}),
-);
-
-test(
 	"a Playwright worker shares one profile directory across tests and closes it at shutdown",
 	mint({
-		setup: () => resolve("test/playwright.worker.config.ts"),
-		exercise: (config) =>
-			run(process.execPath, [
-				"node_modules/@playwright/test/cli.js",
-				"test",
-				"-c",
-				config,
+		setup: ({ scope }) => temporaryDirectory(scope, "worker recordings"),
+		exercise: (directory) =>
+			runPlaywright(
+				directory,
+				"test/playwright.worker.config.ts",
 				"--reporter=list",
-			]),
+			),
 		verify: ({ stdout }) => {
 			const events = Array.from(
 				stdout.matchAll(/profile directory: (open|read|close)/g),
@@ -220,107 +166,111 @@ test(
 test(
 	"a Playwright worker fixture surfaces shared disposal failure at shutdown",
 	mint({
-		setup: () => "worker could not close the profile service",
-		exercise: async () => {
-			try {
-				const result = await run(process.execPath, [
-					"node_modules/@playwright/test/cli.js",
-					"test",
-					"-c",
+		setup: ({ scope }) => temporaryDirectory(scope, "worker recordings"),
+		exercise: (directory) =>
+			captureOutcome(() =>
+				runPlaywright(
+					directory,
 					"test/playwright.failed.config.ts",
 					"--grep",
 					"reports a shared resource failure",
 					"--reporter=line",
-				]);
-				return { passed: true, output: result.stdout };
-			} catch (error) {
-				return {
-					passed: false,
-					output:
-						String(error) +
-						(error && typeof error === "object" && "stdout" in error
-							? String(error.stdout)
-							: ""),
-				};
-			}
-		},
-		verify: ({ passed, output }, message) => {
-			expect(passed).toBe(false);
-			expect(output).toContain(message);
-		},
+				),
+			),
+		verify: (outcome) =>
+			expect(failureOf(outcome)).toMatchObject({
+				code: 1,
+				stdout: expect.stringContaining(
+					"worker could not close the profile service",
+				),
+			}),
 	}),
 );
 
-for (const scenario of ["timeout", "interruption"]) {
-	test(
-		`a Playwright ${scenario} keeps the runner failure and exposes incomplete artifacts`,
-		mint({
-			setup: async ({ scope }) =>
-				scope.using(
-					"stopped run artifacts",
-					() => mkdtemp(resolve(tmpdir(), "testmints-stopped-")),
-					(directory) => rm(directory, { recursive: true, force: true }),
-				),
-			exercise: async (directory) => {
-				const lifecycle = resolve(directory, "lifecycle.txt");
-				const outcome = await new Promise<{
-					code: number | string | null;
-					stdout: string;
-				}>((done) => {
-					const child = execFile(
-						process.execPath,
-						[
-							"node_modules/@playwright/test/cli.js",
-							"test",
-							"-c",
-							"test/playwright.stopped.config.ts",
-							"--grep",
-							`runner ${scenario}`,
-						],
-						{
-							env: {
-								...process.env,
-								TESTMINTS_LIFECYCLE_FILE: lifecycle,
-								TESTMINTS_STOPPED_OUTPUT: resolve(directory, "runs"),
-							},
-							timeout: 45_000,
-						},
-						(error, stdout) => done({ code: error?.code ?? 0, stdout }),
-					);
-					let output = "";
-					child.stdout?.on("data", (chunk: string) => {
-						output += chunk;
-						if (
-							scenario === "interruption" &&
-							output.includes("TESTMINTS_HANGING_EXERCISE")
-						) {
-							output = "";
-							child.kill("SIGINT");
-						}
-					});
-				});
-				const [runId] = await readdir(resolve(directory, "runs"));
-				const runDirectory = resolve(directory, "runs", runId ?? "");
-				return {
-					outcome,
-					...(await captureInspector(runDirectory)),
-					lifecycle: await readFile(lifecycle, "utf8"),
-					manifest: JSON.parse(
-						await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
-					),
-					runner: await readFile(
-						resolve(runDirectory, "events/runner.ndjson"),
-						"utf8",
-					),
-				};
+async function runHangingExercise(
+	directory: string,
+	scenario: "timeout" | "interruption",
+) {
+	const lifecycle = resolve(directory, "lifecycle.txt");
+	const code = await new Promise<number | string | null>((done) => {
+		const child = execFile(
+			process.execPath,
+			[
+				"node_modules/@playwright/test/cli.js",
+				"test",
+				"-c",
+				"test/playwright.stopped.config.ts",
+				"--output",
+				resolve(directory, "results"),
+				"--grep",
+				`runner ${scenario}`,
+			],
+			{
+				env: {
+					...process.env,
+					TESTMINTS_LIFECYCLE_FILE: lifecycle,
+					TESTMINTS_STOPPED_OUTPUT: resolve(directory, "runs"),
+				},
+				timeout: 45_000,
 			},
+			(error) => done(error?.code ?? 0),
+		);
+		let output = "";
+		child.stdout?.on("data", (chunk: string) => {
+			output += chunk;
+			if (
+				scenario === "interruption" &&
+				output.includes("TESTMINTS_HANGING_EXERCISE")
+			) {
+				output = "";
+				child.kill("SIGINT");
+			}
+		});
+	});
+	const runDirectory = await onlyRun(resolve(directory, "runs"));
+	return { code, runDirectory, lifecycle };
+}
+
+for (const { scenario, exitCode, failure } of [
+	{
+		scenario: "timeout",
+		exitCode: 1,
+		failure: {
+			status: "failed",
+			error: {
+				message: expect.stringContaining("Test timeout of 500ms exceeded"),
+			},
+		},
+	},
+	{ scenario: "interruption", exitCode: 130, failure: { status: "failed" } },
+] as const) {
+	test(
+		`a Playwright ${scenario} stops the worker before cleanup and records a failure`,
+		mint({
+			setup: ({ scope }) => temporaryDirectory(scope, "stopped run artifacts"),
+			exercise: (directory) => runHangingExercise(directory, scenario),
+			verify: async ({ code, runDirectory, lifecycle }) => {
+				expect(code).toBe(exitCode);
+				expect(await readFile(lifecycle, "utf8")).toBe("acquired\nexercise\n");
+				const manifest = await readManifest(runDirectory);
+				expect(manifest.status).toBe("incomplete");
+				expect(await runnerResults(runDirectory)).toMatchObject([failure]);
+			},
+		}),
+		60_000,
+	);
+	test(
+		`inspect reports a Playwright ${scenario} even without a phase recording`,
+		mint({
+			setup: async ({ scope }) => {
+				const directory = await temporaryDirectory(
+					scope,
+					"stopped run artifacts",
+				);
+				return runHangingExercise(directory, scenario);
+			},
+			exercise: ({ runDirectory }) => captureInspector(runDirectory),
 			verify: (result) => {
-				expect(result.outcome.code).toBe(scenario === "timeout" ? 1 : 130);
-				expect(result.lifecycle).toBe("acquired\nexercise\n");
-				expect(result.manifest.status).toBe("incomplete");
-				expect(result.runner).toContain('"status":"failed"');
-				if (scenario === "timeout")
-					expect(result.runner).toContain("Test timeout of 500ms exceeded");
 				expect(result.exitCode).toBe(1);
 				expect(result.lines).toContain(`runner ${scenario} — FAILED`);
 				expect(result.warnings).toContain("artifacts are incomplete");
@@ -330,84 +280,21 @@ for (const scenario of ["timeout", "interruption"]) {
 	);
 }
 
-async function retryRun(scope: ResourceScope, title: string, repeats = 1) {
-	const directory = await scope.using(
-		"Playwright retry artifacts",
-		() => mkdtemp(resolve(tmpdir(), "testmints-retry-")),
-		(directory) => rm(directory, { recursive: true, force: true }),
-	);
-	const runs = resolve(directory, "runs");
-	await run(
-		process.execPath,
-		[
-			"node_modules/@playwright/test/cli.js",
-			"test",
-			"-c",
-			"test/playwright.stopped.config.ts",
-			"--grep",
-			title,
-			"--retries=1",
-			`--repeat-each=${repeats}`,
-		],
-		{ env: { ...process.env, TESTMINTS_STOPPED_OUTPUT: runs } },
-	);
-	const [runId] = await readdir(runs);
-	const runDirectory = resolve(runs, runId ?? "");
-	const stream = await readFile(
-		resolve(runDirectory, "events/runner.ndjson"),
-		"utf8",
-	);
-	const results: RunnerResultEvent[] = stream
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line));
-	const retried = results.find((result) => result.status === "failed")?.testId;
-	if (!retried) throw new Error("Expected a failure before the retry");
-	const other = results.find((result) => result.testId !== retried)?.testId;
-	if (repeats > 1 && !other)
-		throw new Error("Expected distinct tests with the same title");
-	return { runDirectory, retried, other };
-}
-
 test(
-	"a timeout stays with the first attempt when its retry and a same-title test both pass",
+	"inspect shows the hook error and exits successfully after recovery",
 	mint({
-		setup: ({ scope }) => retryRun(scope, "downloads the invoice", 2),
-		exercise: ({ runDirectory }) => captureInspector(runDirectory),
-		verify: (report, { retried, other }) => {
-			expect(report.attempts).toHaveLength(3);
-			const first = report.attempt(`${retried}-0`);
-			expect(first).toContain("— FAILED");
-			expect(first).toContain("Test timeout of 500ms exceeded");
-			expect(first).not.toContain("verify passed");
-			expect(report.attempt(`${retried}-1`)).toContain("— passed");
-			expect(report.attempt(`${other}-0`)).toContain("— passed");
-
-			expect(report.lines).toContain("Runner verdict: passed");
-			expect(report.warnings).toContain("artifacts are incomplete");
-			expect(report.exitCode).toBe(1);
-		},
-	}),
-	15_000,
-);
-
-test(
-	"a passing retry preserves the first attempt’s afterEach error without failing the run",
-	mint({
-		setup: ({ scope }) => retryRun(scope, "invoice cleanup"),
-		exercise: ({ runDirectory }) => captureInspector(runDirectory),
-		verify: (report, { retried }) => {
-			const first = report.attempt(`${retried}-0`);
-			expect(first).toContain("— FAILED");
-			expect(first).toContain("verify passed");
-			expect(first).toContain("runner failed");
-			expect(first).toContain("invoice cleanup failed");
-
-			const retry = report.attempt(`${retried}-1`);
-			expect(retry).toContain("— passed");
+		setup: ({ scope }) => playwrightRetry(scope, "invoice cleanup"),
+		exercise: captureInspector,
+		verify: ({ attempts, lines, exitCode }) => {
+			expect(attempts).toHaveLength(2);
+			const failure = attempts.find((section) => section.includes("— FAILED"));
+			expect(failure).toContain("verify passed");
+			expect(failure).toContain("invoice cleanup failed");
+			const retry = attempts.find((section) => section.includes("— passed"));
+			expect(retry).toContain("runner passed");
 			expect(retry).not.toContain("invoice cleanup failed");
-			expect(report.lines).toContain("Runner verdict: passed");
-			expect(report.exitCode).toBe(0);
+			expect(lines).toContain("Runner verdict: passed");
+			expect(exitCode).toBe(0);
 		},
 	}),
 	15_000,

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-
 import { bindTemplate } from "../src/core.js";
 import { createMint, mint } from "../src/vitest.js";
+import { captureOutcome } from "./capture-outcome.js";
 
 for (const { title, options, message } of [
 	{
@@ -22,15 +22,9 @@ for (const { title, options, message } of [
 		title,
 		mint({
 			setup: () => options,
-			exercise: (candidate) =>
-				Promise.allSettled([
-					Promise.resolve().then(() => bindTemplate(candidate)),
-				]),
-			verify: ([outcome]) =>
-				expect(outcome).toEqual({
-					status: "rejected",
-					reason: new TypeError(message),
-				}),
+			exercise: (candidate) => captureOutcome(() => bindTemplate(candidate)),
+			verify: (outcome) =>
+				expect(outcome).toEqual({ ok: false, error: new TypeError(message) }),
 		}),
 	);
 }
@@ -45,15 +39,11 @@ test(
 			return register;
 		},
 		exercise: (register) =>
-			Promise.allSettled([
-				Promise.resolve().then(() =>
-					createMint({ shared: () => undefined }, register),
-				),
-			]),
-		verify: ([outcome]) =>
+			captureOutcome(() => createMint({ shared: () => undefined }, register)),
+		verify: (outcome) =>
 			expect(outcome).toEqual({
-				status: "rejected",
-				reason: new TypeError(
+				ok: false,
+				error: new TypeError(
 					"A Testmint disposal registrar must register synchronously.",
 				),
 			}),

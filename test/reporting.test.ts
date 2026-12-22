@@ -1,11 +1,8 @@
-import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
-
 import { expect, test, vi } from "vitest";
-import type { ResourceScope } from "../src/index.js";
+
 import {
 	completeManifest,
 	NdjsonEventSink,
@@ -14,104 +11,51 @@ import {
 } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
-
-const run = promisify(execFile);
-const artifactRoot = resolve(".testmints-fixture");
-
-async function captureRun(args: string[]) {
-	try {
-		await run(process.execPath, args);
-		return { passed: true };
-	} catch (error) {
-		return { passed: false, error };
-	}
-}
+import { captureOutcome, failureOf } from "./capture-outcome.js";
+import { recordingIn, recordVitestRun, runVitest } from "./saved-runs.js";
+import { temporaryDirectory } from "./temporary-directory.js";
 
 test(
-	"Vitest afterAll surfaces shared disposal failure at suite shutdown",
+	"Vitest saves one complete phase timeline alongside the native test result",
 	mint({
-		setup: ({ scope }) => {
-			scope.defer("fixture artifacts", () =>
-				rm(artifactRoot, { recursive: true, force: true }),
-			);
-			return "suite could not close the profile service";
-		},
-		exercise: () =>
-			captureRun([
-				"node_modules/vitest/vitest.mjs",
-				"run",
-				"test/fixtures/template-disposal.case.ts",
-				"--config",
-				"test/fixtures/reporting.config.ts",
-			]),
-		verify: (outcome, message) => {
-			expect(outcome.passed).toBe(false);
-			expect("error" in outcome && String(outcome.error)).toContain(message);
+		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
+		exercise: (directory) =>
+			runVitest(directory, "test/fixtures/reporting.case.ts"),
+		verify: async (_, directory) => {
+			const { manifest, events, results } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			expect(manifest.producerFiles).toHaveLength(1);
+			expect(events).toMatchObject([
+				{ kind: "attempt.start" },
+				{ kind: "phase.start", phase: "setup" },
+				{ kind: "phase.end", phase: "setup" },
+				{ kind: "phase.start", phase: "exercise" },
+				{ kind: "phase.end", phase: "exercise" },
+				{ kind: "phase.start", phase: "verify" },
+				{ kind: "phase.end", phase: "verify" },
+				{ kind: "phase.start", phase: "teardown" },
+				{ kind: "phase.end", phase: "teardown" },
+				{ kind: "attempt.end", status: "passed" },
+			]);
+			expect(results).toMatchObject([
+				{ kind: "runner.result", testId: events[0]?.testId, status: "passed" },
+			]);
 		},
 	}),
 );
 
 test(
-	"the Vitest plugin writes one complete phase and runner event stream",
+	"Vitest afterAll surfaces shared disposal failure at suite shutdown",
 	mint({
-		setup: async ({ scope }) => {
-			scope.defer("fixture artifacts", () =>
-				rm(artifactRoot, { recursive: true, force: true }),
-			);
-			await rm(artifactRoot, { recursive: true, force: true });
-		},
-		exercise: async () => {
-			return run(process.execPath, [
-				"node_modules/vitest/vitest.mjs",
-				"run",
-				"test/fixtures/reporting.case.ts",
-				"--config",
-				"test/fixtures/reporting.config.ts",
-			]);
-		},
-		verify: async () => {
-			const runs = await readdir(artifactRoot);
-			expect(runs).toHaveLength(1);
-			const runDirectory = resolve(artifactRoot, runs[0] ?? "");
-			const manifest = JSON.parse(
-				await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
-			) as { status: string; producerFiles: string[] };
-			expect(manifest.status).toBe("complete");
-			expect(manifest.producerFiles).toHaveLength(1);
-			const events = (
-				await readFile(
-					resolve(runDirectory, "events", manifest.producerFiles[0] ?? ""),
-					"utf8",
-				)
-			)
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line) as { kind: string; phase?: string });
-			expect(events.map((event) => event.kind)).toEqual([
-				"attempt.start",
-				"phase.start",
-				"phase.end",
-				"phase.start",
-				"phase.end",
-				"phase.start",
-				"phase.end",
-				"phase.start",
-				"phase.end",
-				"attempt.end",
-			]);
-			expect(events.filter((event) => event.phase === "teardown")).toHaveLength(
-				2,
-			);
-			const runnerEvents = (
-				await readFile(resolve(runDirectory, "events", "runner.ndjson"), "utf8")
-			)
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line) as { kind: string; status: string });
-			expect(
-				runnerEvents.map((event) => `${event.kind}:${event.status}`),
-			).toEqual(["runner.result:passed"]);
-		},
+		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
+		exercise: (directory) =>
+			captureOutcome(() =>
+				runVitest(directory, "test/fixtures/template-disposal.case.ts"),
+			),
+		verify: (outcome) =>
+			expect(String(failureOf(outcome))).toContain(
+				"suite could not close the profile service",
+			),
 	}),
 );
 
@@ -119,14 +63,14 @@ test(
 	"a producer write failure makes the run manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = resolve(".testmints-health-fixture");
+			const outputDir = await temporaryDirectory(
+				scope,
+				"blocked Vitest producer",
+			);
 			const reportingError = vi
 				.spyOn(console, "error")
 				.mockImplementation(() => undefined);
 			scope.defer("restore console error", () => reportingError.mockRestore());
-			scope.defer("health fixture artifacts", () =>
-				rm(outputDir, { recursive: true, force: true }),
-			);
 			const context = { outputDir, runId: "run-health" };
 			await startManifest(context);
 			const events = resolve(context.outputDir, context.runId, "events");
@@ -136,32 +80,31 @@ test(
 				`producer-${process.pid}-${threadId}.ndjson`,
 			);
 			await mkdir(blockedFile);
-			return { context, sink: new NdjsonEventSink(context), reportingError };
+			const sink = new NdjsonEventSink(context);
+			return { context, sink, reportingError };
 		},
-		exercise: async ({ context, sink, reportingError }) => {
-			const emission = sink.emit({
-				v: 1,
-				kind: "attempt.start",
-				runId: context.runId,
-				producerId: "test-producer",
-				attemptId: "test-attempt",
-				testId: "test-id",
-				title: "test title",
-				seq: 0,
-				timestamp: new Date().toISOString(),
-			});
-			const error = await emission.then(
-				() => undefined,
-				(error: unknown) => error,
+		exercise: async ({ context, sink }) => {
+			const outcome = await captureOutcome(() =>
+				sink.emit({
+					v: 1,
+					kind: "attempt.start",
+					runId: context.runId,
+					producerId: "test-producer",
+					attemptId: "test-attempt",
+					testId: "test-id",
+					title: "test title",
+					seq: 0,
+					timestamp: new Date().toISOString(),
+				}),
 			);
 			await completeManifest(context, "complete");
-			return {
-				error,
-				reportingError,
-				manifest: await readManifest(resolve(context.outputDir, context.runId)),
-			};
+			return outcome;
 		},
-		verify: ({ error, manifest, reportingError }) => {
+		verify: async (outcome, { context, reportingError }) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
+			const error = failureOf(outcome);
 			expect(error).toBeDefined();
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
 				"Testmints reporting could not write a phase event.",
@@ -175,54 +118,31 @@ test(
 	}),
 );
 
-async function savedRun(
-	scope: ResourceScope,
-	fixture: string,
-	outcomeExpected: "passed" | "failed",
-) {
-	scope.defer("Vitest artifacts", () =>
-		rm(artifactRoot, { recursive: true, force: true }),
-	);
-	await rm(artifactRoot, { recursive: true, force: true });
-	const outcome = await captureRun([
-		"node_modules/vitest/vitest.mjs",
-		"run",
-		fixture,
-		"--config",
-		"test/fixtures/reporting.config.ts",
-	]);
-	const runs = await readdir(artifactRoot);
-	if (outcome.passed !== (outcomeExpected === "passed") || runs.length !== 1)
-		throw new Error(
-			"Inspector fixture did not produce the expected runner outcome and run directory.",
-		);
-	return resolve(artifactRoot, runs[0] ?? "");
-}
-
 for (const scenario of [
 	{
 		name: "a passing Vitest run shows verification and teardown",
 		fixture: "test/fixtures/reporting.case.ts",
-		title: "writes an inspectable phase timeline",
+		title: "downloads a member report",
 		outcome: "passed",
 		status: "passed",
-		verification: "verify passed",
+		verification: ["verify passed"],
 		exitCode: 0,
 	},
 	{
 		name: "a failed verification keeps its assertion message and successful teardown",
 		fixture: "test/fixtures/reporting.failed.case.ts",
-		title: "shows verification failure after an exported report is created",
+		title: "the downloaded report belongs to the requested member",
 		outcome: "failed",
 		status: "FAILED",
-		verification: "verify failed — expected",
+		verification: ["verify failed — expected", "Member: Grace", "Member: Ada"],
 		exitCode: 1,
 	},
 ] as const) {
 	test(
 		scenario.name,
 		mint({
-			setup: ({ scope }) => savedRun(scope, scenario.fixture, scenario.outcome),
+			setup: ({ scope }) =>
+				recordVitestRun(scope, scenario.outcome, scenario.fixture),
 			exercise: captureInspector,
 			verify: ({ attempts, exitCode }) => {
 				expect(attempts).toHaveLength(1);
@@ -232,7 +152,8 @@ for (const scenario of [
 				);
 				expect(attempt).toContain("setup passed");
 				expect(attempt).toContain("exercise passed");
-				expect(attempt).toContain(scenario.verification);
+				for (const detail of scenario.verification)
+					expect(attempt).toContain(detail);
 				expect(attempt).toContain("teardown passed");
 				expect(exitCode).toBe(scenario.exitCode);
 			},
@@ -241,20 +162,32 @@ for (const scenario of [
 }
 
 test(
-	"Vitest reports an afterEach failure on the test and leaves the verified attempt passed",
+	"inspect falls back to the test-level hook failure when an older recording has no verdict",
 	mint({
-		setup: ({ scope }) =>
-			savedRun(scope, "test/fixtures/reporting.hook.case.ts", "failed"),
+		setup: async ({ scope }) => {
+			const directory = await recordVitestRun(
+				scope,
+				"failed",
+				"test/fixtures/reporting.hook.case.ts",
+			);
+			const manifest = await readManifest(directory);
+			delete manifest.verdict;
+			await writeFile(
+				resolve(directory, "manifest.json"),
+				JSON.stringify(manifest),
+			);
+			return directory;
+		},
 		exercise: captureInspector,
-		verify: ({ attempts, tests, exitCode }) => {
+		verify: ({ attempts, tests, exitCode, warnings }) => {
 			const [attempt] = attempts;
+			const [result] = tests;
 			expect(attempt).toContain("— passed");
 			expect(attempt).toContain("verify passed");
 			expect(attempt).not.toContain("could not close the invoice");
-
-			const [testResult] = tests;
-			expect(testResult).toContain("— failed");
-			expect(testResult).toContain("could not close the invoice");
+			expect(result).toContain("— failed");
+			expect(result).toContain("could not close the invoice");
+			expect(warnings).toBe("");
 			expect(exitCode).toBe(1);
 		},
 	}),
@@ -291,10 +224,10 @@ for (const scenario of [
 		scenario.name,
 		mint({
 			setup: async ({ scope }) => {
-				const directory = await savedRun(
+				const directory = await recordVitestRun(
 					scope,
-					"test/fixtures/reporting.case.ts",
 					"passed",
+					"test/fixtures/reporting.case.ts",
 				);
 				const file =
 					scenario.stream === "runner"

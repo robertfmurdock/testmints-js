@@ -25,6 +25,10 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"
 		},
+		"./node": {
+			"types": "./dist/node.d.ts",
+			"import": "./dist/node.js"
+		},
 		"./vitest": {
 			"types": "./dist/vitest.d.ts",
 			"import": "./dist/vitest.js"

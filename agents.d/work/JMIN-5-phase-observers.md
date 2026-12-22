@@ -16,7 +16,7 @@ A dashboard keeps updating after all builds finish. Compare a quiet board with o
 
 ## Constraints and acceptance evidence
 
-- Repeat with a second numeric counter such as React commits. Associate named, unit-bearing samples with [JMIN-1](JMIN-1-read-run.md) attempts. Exclude headers, bodies and assertion data.
+- Repeat with a second numeric counter such as React commits. Associate named, unit-bearing samples with [JMIN-1](../work_completed/JMIN-1-read-run.md) attempts. Exclude headers, bodies and assertion data.
 - Isolate two concurrent attempts and a retry. Distinguish measured zero, missing samples, skipped phases and interruption.
 - Throw an assertion while an observer fails. Preserve the assertion, detach listeners and complete cleanup. Bound slow sampling and explain which time enters phase durations.
 - Compare enabled and disabled runs without changing routing or caching.

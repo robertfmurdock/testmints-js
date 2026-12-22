@@ -7,7 +7,11 @@ export default defineConfig({
 		["list"],
 		[
 			"./playwright.reporter.ts",
-			{ outputDir: ".testmints-playwright-failed-fixture" },
+			{
+				outputDir:
+					process.env.TESTMINTS_PLAYWRIGHT_OUTPUT ??
+					".testmints-playwright-failed-fixture",
+			},
 		],
 	],
 });

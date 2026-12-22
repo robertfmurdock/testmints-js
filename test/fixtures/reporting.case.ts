@@ -1,12 +1,14 @@
 import { expect, test } from "vitest";
-
 import { mint } from "../../src/vitest.js";
 
 test(
-	"writes an inspectable phase timeline",
+	"downloads a member report",
 	mint({
-		setup: () => 2,
-		exercise: (input) => input * 3,
-		verify: (output) => expect(output).toBe(6),
+		setup: () => {
+			const member = "Zoë";
+			return { member, response: new Response(`Member: ${member}`) };
+		},
+		exercise: ({ response }) => response.text(),
+		verify: (report, { member }) => expect(report).toContain(member),
 	}),
 );
