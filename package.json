@@ -63,7 +63,7 @@
 		"release:tag": "bash scripts/tag-release.sh"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.11",
+		"@biomejs/biome": "^2.6.12",
 		"@continuous-excellence/tagger": "5.20.0",
 		"@playwright/test": "^1.66.1",
 		"@types/node": "^26.6.12",
