@@ -2,13 +2,17 @@
 
 [Issue #58](https://github.com/robertfmurdock/testmints-js/issues/58)
 
+## Kind
+
+Investigation
+
 ## Goal
 
 Let a maintainer tell whether setup became cheaper for the same workload.
 
 ## Flow
 
-Read two directories with [JMIN-1](JMIN-1-read-run.md). Show workload differences first, then rank comparable attempts by setup change with before, after, signed delta and adjacent phase costs.
+A maintainer removes a wait from setup. In a second scenario the same wait moves into exercise. Use [JMIN-1](JMIN-1-read-run.md) in a local script to show workload differences first, then rank comparable attempts by setup change with before, after, signed delta and adjacent phase costs.
 
 ## Constraints and acceptance evidence
 
@@ -20,6 +24,6 @@ Read two directories with [JMIN-1](JMIN-1-read-run.md). Show workload difference
 ## Plan
 
 1. Build deterministic paired artifacts with known changes.
-2. Ship a typed offline comparison and runnable example. Validate it against saved runs before considering CLI output.
+2. Run an ordinary TypeScript script against saved runs. Publish the recipe and record whether any matching or reporting problem warrants a library change. The script alone can satisfy the use case.
 
 ## Execution log

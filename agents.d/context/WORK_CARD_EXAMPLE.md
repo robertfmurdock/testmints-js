@@ -2,6 +2,10 @@
 
 This fictional example illustrates a delivery card. Replace the ID and scenario.
 
+## Kind
+
+Delivery
+
 ## Goal
 
 Let someone reading a failed run tell which phases never ran.
