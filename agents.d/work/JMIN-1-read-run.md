@@ -24,7 +24,8 @@ Read a saved directory from a standalone TypeScript script. Rank two passing sce
 
 ## Plan
 
-1. Reuse the interpretation established in [JMIN-9](JMIN-9-inspect-retries.md). Compare the query with the inspector on the same artifacts.
+1. Reuse the interpretation established in [JMIN-9](../work_completed/JMIN-9-inspect-retries.md). Compare the query with the inspector on the same artifacts.
 2. Extract decoding from `src/cli.ts`, publish the Node export and exercise it from a packaged TypeScript consumer.
+3. Move retry attribution examples to the typed reader so tests can use structured attempts directly. Keep focused CLI checks for diagnostics and exit codes, and simplify fixture identity setup.
 
 ## Execution log

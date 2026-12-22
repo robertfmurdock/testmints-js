@@ -149,11 +149,14 @@ class TestmintsReporter implements Reporter {
 		}
 	}
 
-	async onTestRunEnd(): Promise<void> {
+	async onTestRunEnd(
+		...[, , reason]: Parameters<NonNullable<Reporter["onTestRunEnd"]>>
+	): Promise<void> {
 		try {
 			await completeManifest(
 				this.context,
 				this.#incomplete ? "incomplete" : "complete",
+				reason,
 			);
 		} catch (error) {
 			console.error(

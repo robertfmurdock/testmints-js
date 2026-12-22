@@ -6,6 +6,7 @@ export default defineConfig({
 	test: {
 		include: [
 			"test/fixtures/reporting.case.ts",
+			"test/fixtures/reporting.hook.case.ts",
 			"test/fixtures/reporting.failed.case.ts",
 			"test/fixtures/template-disposal.case.ts",
 		],

@@ -66,12 +66,20 @@ testmints inspect .testmints/run-…
 ```
 
 ```text
-a member can save their display name — FAILED
+a member can save their display name — FAILED [attempt …] [test …]
   setup        41 ms  passed
   exercise    184 ms  passed
   verify        2 ms  failed — expected "Ada", received "Grace"
   teardown     18 ms  passed
 ```
+
+Playwright results appear with their attempts, including failures before a phase attachment
+was saved. Vitest and older recordings can supply results without attempt IDs. The inspector
+lists those separately by test ID, even when several results share a title.
+
+A complete run exits 0 when the runner reports success, even if an earlier attempt failed.
+Failed or incomplete runs exit 1. A timeout can leave incomplete artifacts even when a retry
+passes. For older runs without a final verdict, any recorded failure yields exit 1.
 
 The Vitest reporter records Testmints phase boundaries and does not inspect assertion libraries,
 capture arbitrary data, or promise cancellation beyond the runner signal passed to active phases.

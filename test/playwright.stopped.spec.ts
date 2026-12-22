@@ -1,5 +1,5 @@
 import { appendFile } from "node:fs/promises";
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { mint } from "../src/playwright.js";
 
 for (const scenario of ["timeout", "interruption"]) {
@@ -28,3 +28,28 @@ for (const scenario of ["timeout", "interruption"]) {
 		});
 	});
 }
+
+test("downloads the invoice", () => {
+	const { retry, repeatEachIndex } = test.info();
+	const hangs = repeatEachIndex === 0 && retry === 0;
+	if (hangs) test.setTimeout(500);
+	return mint({
+		setup: () => new Response("Invoice #42"),
+		exercise: (response) =>
+			hangs ? new Promise<string>(() => {}) : response.text(),
+		verify: (text) => expect(text).toContain("Invoice #42"),
+	});
+});
+
+test.describe("invoice cleanup", () => {
+	test.afterEach(() => {
+		if (test.info().retry === 0) throw new Error("invoice cleanup failed");
+	});
+
+	test("verifies the invoice", () =>
+		mint({
+			setup: () => 1200,
+			exercise: (cents) => cents / 100,
+			verify: (total) => expect(total).toBe(12),
+		}));
+});

@@ -3,10 +3,11 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test, vi } from "vitest";
-import { inspect } from "../src/cli.js";
-
+import { expect, test } from "vitest";
+import type { ResourceScope } from "../src/index.js";
+import type { RunnerResultEvent } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
+import { captureInspector } from "./capture-inspector.js";
 
 const run = promisify(execFile);
 const artifactRoot = resolve(".testmints-playwright-fixture");
@@ -300,32 +301,18 @@ for (const scenario of ["timeout", "interruption"]) {
 				});
 				const [runId] = await readdir(resolve(directory, "runs"));
 				const runDirectory = resolve(directory, "runs", runId ?? "");
-				const log = vi
-					.spyOn(console, "log")
-					.mockImplementation(() => undefined);
-				const warning = vi
-					.spyOn(console, "error")
-					.mockImplementation(() => undefined);
-				try {
-					const exitCode = await inspect(runDirectory);
-					return {
-						outcome,
-						lifecycle: await readFile(lifecycle, "utf8"),
-						manifest: JSON.parse(
-							await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
-						),
-						runner: await readFile(
-							resolve(runDirectory, "events/runner.ndjson"),
-							"utf8",
-						),
-						exitCode,
-						lines: log.mock.calls.flat().join("\n"),
-						warnings: warning.mock.calls.flat().join("\n"),
-					};
-				} finally {
-					log.mockRestore();
-					warning.mockRestore();
-				}
+				return {
+					outcome,
+					...(await captureInspector(runDirectory)),
+					lifecycle: await readFile(lifecycle, "utf8"),
+					manifest: JSON.parse(
+						await readFile(resolve(runDirectory, "manifest.json"), "utf8"),
+					),
+					runner: await readFile(
+						resolve(runDirectory, "events/runner.ndjson"),
+						"utf8",
+					),
+				};
 			},
 			verify: (result) => {
 				expect(result.outcome.code).toBe(scenario === "timeout" ? 1 : 130);
@@ -342,3 +329,86 @@ for (const scenario of ["timeout", "interruption"]) {
 		60_000,
 	);
 }
+
+async function retryRun(scope: ResourceScope, title: string, repeats = 1) {
+	const directory = await scope.using(
+		"Playwright retry artifacts",
+		() => mkdtemp(resolve(tmpdir(), "testmints-retry-")),
+		(directory) => rm(directory, { recursive: true, force: true }),
+	);
+	const runs = resolve(directory, "runs");
+	await run(
+		process.execPath,
+		[
+			"node_modules/@playwright/test/cli.js",
+			"test",
+			"-c",
+			"test/playwright.stopped.config.ts",
+			"--grep",
+			title,
+			"--retries=1",
+			`--repeat-each=${repeats}`,
+		],
+		{ env: { ...process.env, TESTMINTS_STOPPED_OUTPUT: runs } },
+	);
+	const [runId] = await readdir(runs);
+	const runDirectory = resolve(runs, runId ?? "");
+	const stream = await readFile(
+		resolve(runDirectory, "events/runner.ndjson"),
+		"utf8",
+	);
+	const results: RunnerResultEvent[] = stream
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	const retried = results.find((result) => result.status === "failed")?.testId;
+	if (!retried) throw new Error("Expected a failure before the retry");
+	const other = results.find((result) => result.testId !== retried)?.testId;
+	if (repeats > 1 && !other)
+		throw new Error("Expected distinct tests with the same title");
+	return { runDirectory, retried, other };
+}
+
+test(
+	"a timeout stays with the first attempt when its retry and a same-title test both pass",
+	mint({
+		setup: ({ scope }) => retryRun(scope, "downloads the invoice", 2),
+		exercise: ({ runDirectory }) => captureInspector(runDirectory),
+		verify: (report, { retried, other }) => {
+			expect(report.attempts).toHaveLength(3);
+			const first = report.attempt(`${retried}-0`);
+			expect(first).toContain("— FAILED");
+			expect(first).toContain("Test timeout of 500ms exceeded");
+			expect(first).not.toContain("verify passed");
+			expect(report.attempt(`${retried}-1`)).toContain("— passed");
+			expect(report.attempt(`${other}-0`)).toContain("— passed");
+
+			expect(report.lines).toContain("Runner verdict: passed");
+			expect(report.warnings).toContain("artifacts are incomplete");
+			expect(report.exitCode).toBe(1);
+		},
+	}),
+	15_000,
+);
+
+test(
+	"a passing retry preserves the first attempt’s afterEach error without failing the run",
+	mint({
+		setup: ({ scope }) => retryRun(scope, "invoice cleanup"),
+		exercise: ({ runDirectory }) => captureInspector(runDirectory),
+		verify: (report, { retried }) => {
+			const first = report.attempt(`${retried}-0`);
+			expect(first).toContain("— FAILED");
+			expect(first).toContain("verify passed");
+			expect(first).toContain("runner failed");
+			expect(first).toContain("invoice cleanup failed");
+
+			const retry = report.attempt(`${retried}-1`);
+			expect(retry).toContain("— passed");
+			expect(retry).not.toContain("invoice cleanup failed");
+			expect(report.lines).toContain("Runner verdict: passed");
+			expect(report.exitCode).toBe(0);
+		},
+	}),
+	15_000,
+);

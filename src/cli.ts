@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { PhaseEndedEvent, TestmintEvent } from "./core.js";
+import type { TestmintEvent } from "./core.js";
 import {
 	type RunManifest,
 	type RunnerResultEvent,
@@ -20,56 +20,64 @@ function duration(durationMs: number): string {
 	return `${Math.round(durationMs)} ms`;
 }
 
+type RecordEvent = TestmintEvent | RunnerResultEvent;
+
 async function readEvents(directory: string, files: readonly string[]) {
-	const events: TestmintEvent[] = [];
+	const events: RecordEvent[] = [];
 	let incomplete = false;
-	for (const file of files) {
+	for (const file of ["runner.ndjson", ...files]) {
 		let text: string;
 		try {
 			text = await readFile(resolve(directory, "events", file), "utf8");
-		} catch {
+		} catch (error) {
+			console.error(`Cannot read ${file}: ${String(error)}`);
 			incomplete = true;
 			continue;
 		}
-		const lines = text.split("\n");
-		for (const [index, line] of lines.entries()) {
-			if (line === "") continue;
+		for (const [index, line] of text.split("\n").entries()) {
+			if (!line) continue;
 			try {
-				events.push(JSON.parse(line) as TestmintEvent);
-			} catch {
-				if (index !== lines.length - 1) incomplete = true;
+				const event: RecordEvent = JSON.parse(line);
+				if (event.v !== 1)
+					throw new Error(`Unsupported event version ${event.v}`);
+				if (
+					typeof event.testId !== "string" ||
+					typeof event.title !== "string" ||
+					(event.kind !== "runner.result" &&
+						typeof event.attemptId !== "string") ||
+					(event.kind === "phase.end" &&
+						(typeof event.phase !== "string" ||
+							!Number.isFinite(event.durationMs)))
+				)
+					throw new Error("Invalid event");
+				events.push(event);
+			} catch (error) {
+				console.error(`${file}:${index + 1}: ${String(error)}`);
+				incomplete = true;
 			}
 		}
 	}
 	return { events, incomplete };
 }
 
-function phaseEvents(events: readonly TestmintEvent[]): PhaseEndedEvent[] {
-	return events.filter(
-		(event): event is PhaseEndedEvent => event.kind === "phase.end",
-	);
+interface Attempt {
+	events: TestmintEvent[];
+	results: RunnerResultEvent[];
 }
 
-async function readRunnerResults(
-	directory: string,
-): Promise<RunnerResultEvent[]> {
-	try {
-		return (
-			await readFile(resolve(directory, "events", "runner.ndjson"), "utf8")
-		)
-			.trim()
-			.split("\n")
-			.filter((line) => line !== "")
-			.map((line) => JSON.parse(line) as RunnerResultEvent);
-	} catch {
-		return [];
-	}
+function printRunner(result: RunnerResultEvent) {
+	const detail = result.error ? ` — ${result.error.message}` : "";
+	console.log(`  runner              ${result.status}${detail}`);
 }
 
 export async function inspect(directory: string): Promise<number> {
 	let manifest: RunManifest;
 	try {
 		manifest = await readManifest(directory);
+		if (manifest.v !== 1)
+			throw new Error(`Unsupported manifest version ${manifest.v}`);
+		if (!Array.isArray(manifest.producerFiles))
+			throw new Error("Missing producer files");
 	} catch (error) {
 		console.error(`Cannot read Testmints manifest: ${String(error)}`);
 		return 1;
@@ -78,35 +86,45 @@ export async function inspect(directory: string): Promise<number> {
 		directory,
 		manifest.producerFiles,
 	);
-	const runnerResults = new Map(
-		(await readRunnerResults(directory)).map((result) => [
-			result.testId,
-			result,
-		]),
-	);
-	const attempts = new Map<string, TestmintEvent[]>();
+	const attempts = new Map<string, Attempt>();
+	const testResults: RunnerResultEvent[] = [];
 	for (const event of events) {
-		const grouped = attempts.get(event.attemptId) ?? [];
-		grouped.push(event);
-		attempts.set(event.attemptId, grouped);
+		if (event.kind === "runner.result" && event.attemptId === undefined) {
+			testResults.push(event);
+			continue;
+		}
+		const key = JSON.stringify([event.testId, event.attemptId]);
+		let attempt = attempts.get(key);
+		if (!attempt) {
+			attempt = { events: [], results: [] };
+			attempts.set(key, attempt);
+		}
+		if (event.kind === "runner.result") attempt.results.push(event);
+		else attempt.events.push(event);
 	}
 	let failed = false;
 	let interrupted = false;
-	const displayedTests = new Set<string>();
-	for (const attempt of attempts.values()) {
+	for (const { events: attempt, results } of attempts.values()) {
 		attempt.sort((left, right) => left.seq - right.seq);
+		const identity = attempt[0] ?? results[0];
+		if (!identity) continue;
 		const started = attempt.find((event) => event.kind === "attempt.start");
 		const ended = attempt.find((event) => event.kind === "attempt.end");
-		if (!started) continue;
-		if (!ended) interrupted = true;
-		displayedTests.add(started.testId);
-		const runner = runnerResults.get(started.testId);
+		const unfinished = attempt.length > 0 && (!started || !ended);
+		interrupted ||= unfinished;
 		const attemptFailed =
-			(ended?.kind === "attempt.end" && ended.status === "failed") ||
-			runner?.status === "failed";
+			ended?.status === "failed" ||
+			results.some((result) => result.status === "failed");
 		failed ||= attemptFailed;
-		console.log(`${started.title} — ${attemptFailed ? "FAILED" : "passed"}`);
-		for (const phase of phaseEvents(attempt)) {
+		const status = unfinished
+			? "INCOMPLETE"
+			: attemptFailed
+				? "FAILED"
+				: (ended?.status ?? results[0]?.status);
+		console.log(
+			`${identity.title} — ${status} [attempt ${identity.attemptId}] [test ${identity.testId}]`,
+		);
+		for (const phase of attempt.filter((event) => event.kind === "phase.end")) {
 			const detail =
 				phase.status === "failed"
 					? ` — ${phase.error?.message ?? "failed"}`
@@ -117,26 +135,16 @@ export async function inspect(directory: string): Promise<number> {
 				`  ${phase.phase.padEnd(10)} ${duration(phase.durationMs).padStart(7)}  ${phase.status}${detail}`,
 			);
 		}
-		if (
-			runner?.status === "failed" &&
-			ended?.kind === "attempt.end" &&
-			ended.status === "passed"
-		) {
-			console.log(
-				`  runner              failed — ${runner.error?.message ?? "failed"}`,
-			);
-		}
+		for (const result of results) printRunner(result);
 	}
-	for (const runner of runnerResults.values()) {
-		if (displayedTests.has(runner.testId)) continue;
-		const runnerFailed = runner.status === "failed";
-		failed ||= runnerFailed;
-		console.log(`${runner.title} — ${runnerFailed ? "FAILED" : runner.status}`);
-		if (runnerFailed) {
-			console.log(
-				`  runner              failed — ${runner.error?.message ?? "failed"}`,
-			);
-		}
+	for (const result of testResults) {
+		failed ||= result.status === "failed";
+		console.log(`${result.title} — ${result.status} [test ${result.testId}]`);
+		printRunner(result);
+	}
+	if (manifest.verdict) {
+		console.log(`Runner verdict: ${manifest.verdict}`);
+		failed = manifest.verdict !== "passed";
 	}
 	const incomplete =
 		malformed ||

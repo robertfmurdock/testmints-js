@@ -13,6 +13,7 @@ export interface RunManifest {
 	v: 1;
 	runId: string;
 	status: "running" | "complete" | "incomplete";
+	verdict?: "passed" | "failed" | "timedout" | "interrupted";
 	producerFiles: string[];
 	failureFiles: string[];
 }
@@ -20,6 +21,7 @@ export interface RunManifest {
 export interface RunnerResultEvent {
 	v: 1;
 	kind: "runner.result";
+	attemptId?: string;
 	runId: string;
 	testId: string;
 	title: string;
@@ -105,6 +107,7 @@ export async function startManifest(context: ReportingContext): Promise<void> {
 export async function completeManifest(
 	context: ReportingContext,
 	status: "complete" | "incomplete",
+	verdict?: RunManifest["verdict"],
 ): Promise<void> {
 	const directory = resolve(context.outputDir, context.runId);
 	const events = resolve(directory, "events");
@@ -129,6 +132,7 @@ export async function completeManifest(
 			v: 1,
 			runId: context.runId,
 			status,
+			...(verdict && { verdict }),
 			producerFiles,
 			failureFiles,
 		} satisfies RunManifest),
@@ -179,6 +183,7 @@ export async function appendRunnerResult(
 			kind: "runner.result",
 			runId: context.runId,
 			testId: result.testId,
+			...(result.attemptId && { attemptId: result.attemptId }),
 			title: result.title,
 			status: result.status,
 			timestamp: new Date().toISOString(),

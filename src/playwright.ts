@@ -1,7 +1,12 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { test as playwrightTest } from "@playwright/test";
-import type { Reporter, TestCase, TestResult } from "@playwright/test/reporter";
+import type {
+	FullResult,
+	Reporter,
+	TestCase,
+	TestResult,
+} from "@playwright/test/reporter";
 
 import {
 	type AttemptOnlyMintTemplateOptions,
@@ -196,6 +201,7 @@ export class TestmintsPlaywrightReporter implements Reporter {
 			this.#incomplete = true;
 		}
 		try {
+			const attemptId = `${testCase.id}-${result.retry}`;
 			const eventAttachment = attachment(result);
 			if (eventAttachment?.path !== undefined) {
 				const events = (await readFile(eventAttachment.path, "utf8"))
@@ -208,13 +214,14 @@ export class TestmintsPlaywrightReporter implements Reporter {
 						...event,
 						runId: this.#context.runId,
 						producerId: `playwright-${result.workerIndex}`,
-						attemptId: `${testCase.id}-${result.retry}`,
+						attemptId,
 						testId: testCase.id,
 						title: title(testCase),
 					} as Parameters<EventSink["emit"]>[0]);
 				}
 			}
 			await appendRunnerResult(this.#context, {
+				attemptId,
 				testId: testCase.id,
 				title: title(testCase),
 				status:
@@ -234,12 +241,13 @@ export class TestmintsPlaywrightReporter implements Reporter {
 		}
 	}
 
-	async onEnd(): Promise<void> {
+	async onEnd(result: FullResult): Promise<void> {
 		try {
 			await this.#pendingResults;
 			await completeManifest(
 				this.#context,
 				this.#incomplete ? "incomplete" : "complete",
+				result.status,
 			);
 		} catch (error) {
 			console.error(
