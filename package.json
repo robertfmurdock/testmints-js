@@ -60,7 +60,8 @@
 		"release:version": "bash scripts/release-version.sh",
 		"release:pack": "npm run build && node scripts/pack-release.mjs",
 		"release:verify": "node scripts/verify-release-package.mjs",
-		"release:tag": "bash scripts/tag-release.sh"
+		"release:tag": "bash scripts/tag-release.sh",
+		"cards": "npm exec --yes --package=@continuous-excellence/work-cards@5.22.2 -- work-cards"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.12",

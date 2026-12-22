@@ -5,3 +5,18 @@ decision. It is the short source of truth for the project’s values and working
 
 Run `npm run check` before declaring changes to code, tests, or build configuration complete.
 For reviews, planning, and prose-only edits, run checks when they help answer the task.
+
+## Work cards
+
+Track reviewed work in Git with [Work Cards](https://github.com/robertfmurdock/ze-great-tools).
+GitHub issues are proposals. Add a card when the team selects a deliverable and link
+the source discussion. Use the [Work Cards skill](.agents/skills/work-cards/SKILL.md)
+with `npm run cards --` in place of `work-cards` (Node 23+, first use downloads the CLI).
+
+- Run `npm run cards -- list` for active work and `npm run cards -- explain JMIN-1` for one card.
+- Use `npm run cards -- next` and `npm run cards -- example` before writing
+  `agents.d/work/JMIN-<number>-<slug>.md`. The suggested ID is not reserved.
+- Record decisions and verification in the execution log. When delivered, check
+  `npm run cards -- references JMIN-1` with the actual ID, move the file to
+  `agents.d/work_completed/` and update affected links. List completed work with
+  `npm run cards -- list --status archived`.
