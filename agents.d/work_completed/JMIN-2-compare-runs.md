@@ -82,6 +82,9 @@ A maintainer removes a wait from setup. In a second scenario the same wait moves
   only a position to what the title already says. The example now shows that inserting a test
   leaves the one below it comparable. The ranking no longer includes IDs.
 - Replaced the changed-ID fault with one that requires matching IDs. All sixteen were caught.
+- Fresh reader review — a subagent given only the test names misread three of them, then found
+  the overlap example hardest to follow. Clarified the names and named the two overlap runs. A
+  second reader who had seen none of this described all ten rules correctly from the new names.
 - Limits: the script always reports elapsed time as unknown, so that assertion only guards
   against presenting another number as elapsed time. At about 200 lines, mostly for matching
   and classification, the script is long for an example. Comparison stays in the script.

@@ -9,6 +9,7 @@ import {
 } from "./comparison.js";
 import type { SuiteTest } from "./fixtures/board-suite.case.js";
 
+// Compiles examples/compare.mts once and runs it from the command line.
 const mint = createMint(
 	{ shared: ({ scope }) => compileComparison(scope) },
 	afterAll,
@@ -18,7 +19,7 @@ const mint = createMint(
 vi.setConfig({ testTimeout: 15_000 });
 
 test(
-	"tests are ranked by setup saved, and the total shows when a wait only moved",
+	"tests are ranked by setup saved, and each test's total shows when time only moved to another phase",
 	mint({
 		setup: async ({ compareScript }, { scope }) => {
 			const removedMs = 600;
@@ -90,6 +91,7 @@ test(
 				{
 					setup: {
 						before: { medianMs: typicalMs, minMs: fastMs, maxMs: slowMs },
+						// With two runs, the median is halfway between them.
 						after: { medianMs: 450, minMs: 400, maxMs: 500 },
 						deltaMs: 450 - typicalMs,
 					},
@@ -100,7 +102,7 @@ test(
 );
 
 test(
-	"replacing a cheap test with an expensive one does not hide a saving elsewhere",
+	"added and removed tests are listed separately, so they do not hide a saving in a test that stayed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const savedMs = 20;
@@ -158,7 +160,7 @@ test(
 			const changed: (SuiteTest & { outcome: string })[] = [
 				{
 					title: "loads the build status",
-					behavior: "fails once",
+					behavior: "passes on retry",
 					outcome: "retried",
 				},
 				{
@@ -199,12 +201,11 @@ test(
 );
 
 test(
-	"summed work can rise while the wait gets shorter, so elapsed time stays unknown",
+	"when tests overlap, summed work can rise while the run finishes sooner, so elapsed time stays unknown",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const testMs = 100;
-			const waitBeforeMs = 200;
-			const waitAfterMs = 150;
+			const slowerMs = 50;
 			const between = (startsAtMs: number, endsAtMs: number) => ({
 				startsAtMs,
 				setupMs: endsAtMs - startsAtMs - 20,
@@ -213,17 +214,19 @@ test(
 			});
 			const trend = "draws a trend";
 			const status = "refreshes the build status";
+			const oneAfterAnother = [
+				{ title: trend, ...between(0, testMs) },
+				{ title: status, ...between(testMs, 2 * testMs) },
+			];
+			const sideBySide = [
+				{ title: trend, ...between(0, testMs + slowerMs) },
+				{ title: status, ...between(0, testMs + slowerMs) },
+			];
 			const runs = await recordRuns(scope, {
-				before: [
-					{ title: trend, ...between(0, testMs) },
-					{ title: status, ...between(testMs, waitBeforeMs) },
-				],
-				after: [
-					{ title: trend, ...between(0, waitAfterMs) },
-					{ title: status, ...between(0, waitAfterMs) },
-				],
+				before: oneAfterAnother,
+				after: sideBySide,
 			});
-			return { compare, runs, slowerMs: waitAfterMs - testMs };
+			return { compare, runs, slowerMs };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
 		verify: ({ ranking, summedWork, elapsed }, { slowerMs }) => {
@@ -238,7 +241,7 @@ test(
 );
 
 test(
-	"a test that had no setup cost shows the full increase",
+	"a test that had no setup cost shows how many milliseconds were added",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const addedMs = 40;
@@ -265,7 +268,7 @@ test(
 );
 
 test(
-	"swapping two tests with the same title does not look like a saving in one of them",
+	"tests that share a title are listed instead of compared, because nothing shows which is which",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const title = "renders a panel";
@@ -291,17 +294,17 @@ test(
 	"an interrupted run leaves its missing test unknown instead of calling it removed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const running = "draws a trend";
+			const interrupted = "draws a trend";
 			const neverStarted = "refreshes the build status";
 			const runs = await recordRuns(scope, {
-				before: [running, neverStarted],
-				after: [running, neverStarted],
+				before: [interrupted, neverStarted],
+				after: [interrupted, neverStarted],
 			});
 			await interruptDuringFirstTest(runs.after);
-			return { compare, runs, running, neverStarted };
+			return { compare, runs, interrupted, neverStarted };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload }, { running, neverStarted }) => {
+		verify: ({ workload }, { interrupted, neverStarted }) => {
 			expect(workload.incompleteRuns).toMatchObject([
 				{ diagnostics: [expect.stringContaining("Incomplete attempt")] },
 			]);
@@ -310,7 +313,7 @@ test(
 				expect.objectContaining({ title: titled(title), after: [outcome] });
 			expect(workload.notCompared).toEqual(
 				expect.arrayContaining([
-					outcomeAfter(running, "incomplete"),
+					outcomeAfter(interrupted, "incomplete"),
 					outcomeAfter(neverStarted, "unknown"),
 				]),
 			);
@@ -319,7 +322,7 @@ test(
 );
 
 test(
-	"a test missing from one of several runs is not compared, rather than added or removed",
+	"a test missing from only some of the repeated runs is listed instead of compared",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const always = "draws a trend";

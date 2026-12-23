@@ -5,7 +5,7 @@ export interface SuiteTest {
 	title: string;
 	behavior:
 		| "passes"
-		| "fails once"
+		| "passes on retry"
 		| "fails"
 		| "is skipped"
 		| "runs without mint";
@@ -17,7 +17,7 @@ const suite: SuiteTest[] = JSON.parse(process.env.BOARD_SUITE ?? "[]");
 for (const { title, behavior } of suite) {
 	const load = vi.fn(async () => "ready");
 	const unavailable = new Error("Board unavailable");
-	if (behavior === "fails once") load.mockRejectedValueOnce(unavailable);
+	if (behavior === "passes on retry") load.mockRejectedValueOnce(unavailable);
 	if (behavior === "fails") load.mockRejectedValue(unavailable);
 
 	const definition = mint({
@@ -31,7 +31,7 @@ for (const { title, behavior } of suite) {
 		title,
 		{
 			skip: behavior === "is skipped",
-			retry: behavior === "fails once" ? 1 : 0,
+			retry: behavior === "passes on retry" ? 1 : 0,
 		},
 		behavior === "runs without mint" ? plain : definition,
 	);
