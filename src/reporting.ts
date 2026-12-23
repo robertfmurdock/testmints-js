@@ -58,6 +58,7 @@ function fallbackFailureFile(context: ReportingContext): string {
 }
 
 const reportedProducerFailures = new Set<string>();
+const pendingProducerFailures = new Set<string>();
 
 /** A Node-only, append-only sink; each Vitest worker owns its output file. */
 export class NdjsonEventSink implements EventSink {
@@ -73,7 +74,12 @@ export class NdjsonEventSink implements EventSink {
 			this.#ready ??= mkdir(resolve(this.#file, ".."), {
 				recursive: true,
 			}).then(() => undefined);
-			await this.#ready;
+			try {
+				await this.#ready;
+			} catch (error) {
+				this.#ready = undefined;
+				throw error;
+			}
 			await appendFile(this.#file, `${JSON.stringify(event)}\n`, "utf8");
 		} catch (error) {
 			await this.recordFailure(error);
@@ -83,24 +89,36 @@ export class NdjsonEventSink implements EventSink {
 
 	private async recordFailure(error: unknown): Promise<void> {
 		const failureFile = producerFailureFile(this.context);
-		if (reportedProducerFailures.has(failureFile)) return;
-		reportedProducerFailures.add(failureFile);
-		const detail = runnerError(error);
-		try {
-			await writeFile(failureFile, JSON.stringify(detail), "utf8");
-		} catch {
-			try {
-				await writeFile(
-					fallbackFailureFile(this.context),
-					JSON.stringify(detail),
-					"utf8",
-				);
-			} catch {
-				// Known limit: when no location is writable, such as a full disk or read-only run
-				// directory, the failure marker cannot persist and the manifest may stay complete.
-			}
-		}
+		if (
+			reportedProducerFailures.has(failureFile) ||
+			pendingProducerFailures.has(failureFile)
+		)
+			return;
+		pendingProducerFailures.add(failureFile);
 		console.error("Testmints reporting could not write a phase event.", error);
+		const detail = runnerError(error);
+		let persisted = false;
+		try {
+			try {
+				await writeFile(failureFile, JSON.stringify(detail), "utf8");
+				persisted = true;
+			} catch {
+				try {
+					await writeFile(
+						fallbackFailureFile(this.context),
+						JSON.stringify(detail),
+						"utf8",
+					);
+					persisted = true;
+				} catch {
+					// Known limit: when no location is writable, such as a full disk or read-only run
+					// directory, the failure marker cannot persist and the manifest may stay complete.
+				}
+			}
+		} finally {
+			pendingProducerFailures.delete(failureFile);
+		}
+		if (persisted) reportedProducerFailures.add(failureFile);
 	}
 }
 
