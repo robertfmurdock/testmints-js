@@ -28,7 +28,7 @@ as someone discovering the feature and assess both what the examples teach and w
 Track reviewed work in Git with [Work Cards](https://github.com/robertfmurdock/ze-great-tools).
 GitHub issues are proposals. Add a card when the team selects a deliverable and link
 the source discussion. Use the [Work Cards skill](.agents/skills/work-cards/SKILL.md)
-with `npm run cards --` in place of `work-cards` (Node 23+, first use downloads the CLI).
+with `npm run cards --` in place of `work-cards` (Node 23+).
 
 - Run `npm run cards -- list` for active work and `npm run cards -- explain JMIN-1` for one card.
 - Set **Kind** to `Delivery` for a selected behavior or `Investigation` for a question.
