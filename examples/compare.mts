@@ -6,7 +6,8 @@ import {
 } from "@continuous-excellence/testmints-js/node";
 
 type Outcome = RunAttempt["status"] | "retried" | "passed without timings";
-type Presence = Outcome | "absent" | "unknown" | "several tests";
+type Presence =
+	Outcome | "absent" | "unknown" | "several tests" | "cannot match file";
 type Phase = RunAttempt["phases"][number];
 
 interface RecordedTest {
@@ -64,7 +65,9 @@ function recordedRun(saved: SavedRun): RecordedRun {
 	return { saved, tests };
 }
 
-// Vitest omits the file from runner results. Recover it from an attempt with the same ID.
+// Known limit: Vitest runner results omit the file. An attempt with the same ID can supply it,
+// unless a test was inserted above and changed the ID. Recording the file on runner results
+// would remove both this lookup and the "cannot match file" outcome.
 function fullTitle(testId: string, title: string) {
 	const attempt = allAttempts.find(
 		(a) => a.testId === testId && a.title.endsWith(` > ${title}`),
@@ -116,7 +119,15 @@ function compareWorkload() {
 function presenceIn(run: RecordedRun, title: string): Presence {
 	const [test, ...others] = testsNamed(run, title);
 	if (others.length > 0) return "several tests";
-	return test?.outcome ?? (run.saved.incomplete ? "unknown" : "absent");
+	if (test) return test.outcome;
+	if (run.saved.incomplete) return "unknown";
+	return run.tests.some((other) => mayDifferOnlyByFile(other.title, title))
+		? "cannot match file"
+		: "absent";
+}
+
+function mayDifferOnlyByFile(one: string, other: string) {
+	return one.endsWith(` > ${other}`) || other.endsWith(` > ${one}`);
 }
 
 function reasonNotToCompare(title: string) {
@@ -136,6 +147,8 @@ function titleOf(test: RecordedTest) {
 	return test.title;
 }
 
+// Known limit: titles omit the Vitest project, so runs of different projects can match.
+// Recording the project would remove it.
 function testsNamed(run: RecordedRun, title: string) {
 	return run.tests.filter((test) => test.title === title);
 }

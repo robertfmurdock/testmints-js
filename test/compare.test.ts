@@ -25,10 +25,11 @@ test(
 		setup: async ({ compareScript }, { scope }) => {
 			const removedMs = 600;
 			const movedMs = 700;
+			// Trend loses the larger share of its setup. Status loses more time, so it ranks first.
 			const trend = { title: "draws a trend", setupMs: 1000, verifyMs: 70 };
 			const status = {
 				title: "refreshes the build status",
-				setupMs: 800,
+				setupMs: 2000,
 				exerciseMs: 20,
 				verifyMs: 5,
 			};
@@ -180,6 +181,29 @@ test(
 			expect(ranking).toMatchObject([
 				{ title: titled(trend.title), setup: { deltaMs: -savedMs } },
 			]);
+		},
+	}),
+);
+
+test(
+	"skipping a test and inserting another above it does not make the skipped one look removed",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const skipped = "exports the history";
+			const inserted = "shows a count";
+			const runs = await recordRuns(scope, {
+				before: [skipped],
+				after: [inserted, { title: skipped, behavior: "is skipped" }],
+			});
+			return { compare, runs, skipped, inserted };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { skipped, inserted }) => {
+			expect(workload.removed).toEqual([]);
+			expect(workload.added).toEqual([titled(inserted)]);
+			expect(workload.notCompared).toContainEqual(
+				expect.objectContaining({ title: titled(skipped) }),
+			);
 		},
 	}),
 );

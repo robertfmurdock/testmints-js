@@ -215,7 +215,8 @@ impossible to compare. The rest are ranked by setup change, largest saving first
 
 - **Matching** uses the full title, including the file, which must appear once in every run.
   Tests that share a title are listed under `notCompared`, because nothing shows which is which.
-  Titles leave out the Vitest project name, so compare runs of the same projects.
+  Titles leave out the Vitest project name, so compare runs of the same projects. `cannot match
+  file` means Vitest recorded a result without its file, so the test may be listed twice.
 - **Retries** are never compared. A test needs exactly one attempt, passing and timed, in every
   run. Skips, failures, interrupted attempts and tests without phase timings are listed with their
   outcomes.
