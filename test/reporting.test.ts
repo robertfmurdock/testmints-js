@@ -24,7 +24,9 @@ import { mint, testmintsVitest } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
 import { captureOutcome, failureOf } from "./capture-outcome.js";
 import {
+	producerEvents,
 	recordingIn,
+	recordSuite,
 	recordVitestRun,
 	runVitest,
 	runVitestWithConfig,
@@ -149,6 +151,12 @@ test(
 			expect(attempts.map((attempt) => attempt.title).sort()).toEqual(
 				expectedPassing.sort(),
 			);
+			expect(new Set(attempts.map((attempt) => attempt.attemptId)).size).toBe(
+				attempts.length,
+			);
+			expect(new Set(attempts.map((attempt) => attempt.testId)).size).toBe(
+				attempts.length,
+			);
 			for (const attempt of attempts) {
 				expect(results).toContainEqual(
 					expect.objectContaining({
@@ -164,6 +172,34 @@ test(
 					.map((result) => result.title)
 					.sort(),
 			).toEqual(expectedSkipped.sort());
+		},
+	}),
+);
+
+test(
+	"retrying a minted test keeps one test ID and distinct attempt IDs",
+	mint({
+		setup: async ({ scope }) => {
+			const directory = await recordSuite(scope, "passed", [
+				{ title: "draws a trend", behavior: "passes on retry" },
+			]);
+			const manifest = await readManifest(directory);
+			const events = (
+				await Promise.all(
+					manifest.producerFiles.map((file) =>
+						producerEvents(resolve(directory, "events", file)),
+					),
+				)
+			).flat();
+			return events.filter((event) => event.kind === "attempt.start");
+		},
+		exercise: (attempts) => attempts,
+		verify: (attempts) => {
+			expect(attempts).toHaveLength(2);
+			expect(new Set(attempts.map((attempt) => attempt.attemptId)).size).toBe(
+				2,
+			);
+			expect(new Set(attempts.map((attempt) => attempt.testId)).size).toBe(1);
 		},
 	}),
 );
@@ -257,7 +293,53 @@ test(
 );
 
 test(
-	"a run with no producer or runner events completes with empty artifacts",
+	"a failure marker makes a manifest incomplete even when producer events were saved",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"partial producer failure",
+			);
+			const context = { outputDir, runId: "run-partial" };
+			await startManifest(context);
+			const sink = new NdjsonEventSink(context);
+			await sink.emit({
+				v: 1,
+				kind: "attempt.start",
+				runId: context.runId,
+				producerId: "test-producer",
+				attemptId: "saved-attempt",
+				testId: "test-id",
+				title: "test title",
+				seq: 0,
+				timestamp: new Date().toISOString(),
+			});
+			await writeFile(
+				resolve(
+					outputDir,
+					context.runId,
+					"events",
+					`producer-${process.pid}-${threadId}.failure.json`,
+				),
+				JSON.stringify({ name: "Error", message: "second attempt failed" }),
+				"utf8",
+			);
+			await completeManifest(context, "complete");
+			return await readManifest(resolve(outputDir, context.runId));
+		},
+		exercise: (manifest) => manifest,
+		verify: (manifest) => {
+			expect(manifest).toMatchObject({
+				status: "incomplete",
+				producerFiles: [`producer-${process.pid}-${threadId}.ndjson`],
+				failureFiles: [`producer-${process.pid}-${threadId}.failure.json`],
+			});
+		},
+	}),
+);
+
+test(
+	"a run with no events still completes with empty manifest lists",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(scope, "empty Vitest run");
@@ -373,7 +455,7 @@ for (const scenario of [
 }
 
 test(
-	"runner results keep the reported error name and message",
+	"runner results keep error names and serializable details",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(scope, "runner error detail");
@@ -384,6 +466,12 @@ test(
 				title: "report.test.ts > validates the invoice",
 				status: "failed",
 				error: new TypeError("invoice total is missing"),
+			});
+			await appendRunnerResult(context, {
+				testId: "test-2",
+				title: "report.test.ts > closes the invoice",
+				status: "failed",
+				error: { code: 42, detail: "invoice missing" },
 			});
 			return await readFile(
 				resolve(outputDir, context.runId, "events", "runner.ndjson"),
@@ -401,13 +489,88 @@ test(
 					status: "failed",
 					error: { name: "TypeError", message: "invoice total is missing" },
 				},
+				{
+					status: "failed",
+					error: {
+						name: "Error",
+						message: '{"code":42,"detail":"invoice missing"}',
+					},
+				},
 			]);
 		},
 	}),
 );
 
 test(
-	"a Vitest runner result write failure makes the run manifest incomplete",
+	"repeated producer failures in one worker are recorded and logged once",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"repeated producer failure",
+			);
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			const context = { outputDir, runId: "run-repeated" };
+			await startManifest(context);
+			const events = resolve(outputDir, context.runId, "events");
+			await chmod(events, 0o555);
+			scope.defer("restore events directory", () => chmod(events, 0o755));
+			return { context, reportingError };
+		},
+		exercise: async ({ context }) => {
+			const emit = (attemptId: string, seq: number) =>
+				new NdjsonEventSink(context).emit({
+					v: 1,
+					kind: "attempt.start",
+					runId: context.runId,
+					producerId: "test-producer",
+					attemptId,
+					testId: `test-${attemptId}`,
+					title: "test title",
+					seq,
+					timestamp: new Date().toISOString(),
+				});
+			const failures = await Promise.all([
+				captureOutcome(() => emit("first", 0)),
+				captureOutcome(() => emit("second", 1)),
+			]);
+			await completeManifest(context, "complete");
+			return {
+				errors: failures.map((failure) => failureOf(failure)),
+				manifest: await readManifest(resolve(context.outputDir, context.runId)),
+				marker: JSON.parse(
+					await readFile(
+						resolve(
+							context.outputDir,
+							context.runId,
+							`producer-${process.pid}-${threadId}.failure.json`,
+						),
+						"utf8",
+					),
+				),
+			};
+		},
+		verify: ({ errors, manifest, marker }, { reportingError }) => {
+			expect(errors[0]).toBeDefined();
+			expect(errors[1]).toBeDefined();
+			expect(reportingError).toHaveBeenCalledTimes(1);
+			expect(marker).toMatchObject({
+				name: "Error",
+				message: expect.stringContaining("EACCES"),
+			});
+			expect(manifest.status).toBe("incomplete");
+			expect(manifest.failureFiles).toEqual([
+				`producer-${process.pid}-${threadId}.failure.json`,
+			]);
+		},
+	}),
+);
+
+test(
+	"the Testmints reporter marks the manifest incomplete when a runner result cannot be written",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
@@ -588,7 +751,7 @@ for (const scenario of [
 }
 
 test(
-	"inspect falls back to the test-level hook failure when an older recording has no verdict",
+	"inspect falls back to the test-level hook failure when the manifest has no verdict",
 	mint({
 		setup: async ({ scope }) => {
 			const directory = await recordVitestRun(

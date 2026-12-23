@@ -57,11 +57,12 @@ function fallbackFailureFile(context: ReportingContext): string {
 	return resolve(context.outputDir, context.runId, failureFileName());
 }
 
+const reportedProducerFailures = new Set<string>();
+
 /** A Node-only, append-only sink; each Vitest worker owns its output file. */
 export class NdjsonEventSink implements EventSink {
 	readonly #file: string;
 	#ready: Promise<void> | undefined;
-	#reportedFailure = false;
 
 	constructor(private readonly context: ReportingContext) {
 		this.#file = producerFile(context);
@@ -81,15 +82,12 @@ export class NdjsonEventSink implements EventSink {
 	}
 
 	private async recordFailure(error: unknown): Promise<void> {
-		if (this.#reportedFailure) return;
-		this.#reportedFailure = true;
+		const failureFile = producerFailureFile(this.context);
+		if (reportedProducerFailures.has(failureFile)) return;
+		reportedProducerFailures.add(failureFile);
 		const detail = runnerError(error);
 		try {
-			await writeFile(
-				producerFailureFile(this.context),
-				JSON.stringify(detail),
-				"utf8",
-			);
+			await writeFile(failureFile, JSON.stringify(detail), "utf8");
 		} catch {
 			try {
 				await writeFile(
@@ -186,6 +184,16 @@ export async function readManifest(directory: string): Promise<RunManifest> {
 	) as RunManifest;
 }
 
+function serializedDetail(value: unknown): string {
+	try {
+		const serialized = JSON.stringify(value);
+		if (typeof serialized === "string") return serialized;
+	} catch {
+		// Fall through to string conversion for circular or unserializable values.
+	}
+	return String(value);
+}
+
 function runnerError(error: unknown): { name: string; message: string } {
 	if (error instanceof Error)
 		return { name: error.name, message: error.message };
@@ -196,7 +204,7 @@ function runnerError(error: unknown): { name: string; message: string } {
 			message:
 				typeof candidate.message === "string"
 					? candidate.message
-					: String(error),
+					: serializedDetail(error),
 		};
 	}
 	return { name: "Error", message: String(error) };
