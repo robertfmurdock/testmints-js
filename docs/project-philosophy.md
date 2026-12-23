@@ -106,7 +106,8 @@ Ask for specific problems instead of a score or praise.
    not to open any files. Ask what the feature does, which rule each name describes, whether it is
    sure or guessing, and which words could mean two things.
 2. **Check that the bodies match.** Give the same reader the test file. Ask where a body shows a
-   different rule from its name, and where the expected result doesn’t follow from the setup. Have it
+   different rule from its name, and where the expected result doesn’t follow from the setup. Ask
+   which broken behavior would still pass, then try the plausible ones as temporary faults. Have it
    say when it needed a helper to understand a test, which test explains the least, and whether any
    test preserves a limitation or an accident.
 3. **Decide what to change.** Compare its answers with what the tests really promise. The reader can
