@@ -141,9 +141,9 @@ function reasonFor(presences: Presence[]) {
 		"failed",
 		"skipped",
 		"retried",
+		"absent",
 		"incomplete",
 		"passed without timings",
-		"absent",
 		"unknown",
 	] as const satisfies readonly Presence[];
 	for (const presence of reasonOrder) {

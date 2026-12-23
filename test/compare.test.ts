@@ -233,31 +233,63 @@ test(
 );
 
 test(
-	"a skipped test added or removed is listed with its outcome instead of as an addition or removal",
+	"failed and skipped tests added or removed are listed with their outcomes instead of as additions or removals",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const kept = "draws a trend";
-			const added = "exports the history";
-			const removed = "prints the board";
+			const addedSkipped = "exports the history";
+			const addedFailed = "refreshes the build status";
+			const removedSkipped = "prints the board";
+			const removedFailed = "loads the history";
 			const runs = await recordRuns(scope, {
-				before: [kept, { title: removed, behavior: "is skipped" }],
-				after: [kept, { title: added, behavior: "is skipped" }],
+				before: [
+					kept,
+					{ title: removedSkipped, behavior: "is skipped" },
+					{ title: removedFailed, behavior: "fails every attempt" },
+				],
+				after: [
+					kept,
+					{ title: addedSkipped, behavior: "is skipped" },
+					{ title: addedFailed, behavior: "fails every attempt" },
+				],
 			});
-			return { compare, runs, added, removed };
+			return {
+				compare,
+				runs,
+				addedSkipped,
+				addedFailed,
+				removedSkipped,
+				removedFailed,
+			};
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload }, { added, removed }) => {
+		verify: (
+			{ workload },
+			{ addedSkipped, addedFailed, removedSkipped, removedFailed },
+		) => {
 			expect(workload.added).toEqual([]);
 			expect(workload.removed).toEqual([]);
 			expect(workload.notCompared).toMatchObject([
 				{
-					title: titled(removed),
+					title: titled(removedFailed),
+					reason: "failed in at least one run",
+					before: ["failed"],
+					after: ["absent"],
+				},
+				{
+					title: titled(removedSkipped),
 					reason: "skipped in at least one run",
 					before: ["skipped"],
 					after: ["absent"],
 				},
 				{
-					title: titled(added),
+					title: titled(addedFailed),
+					reason: "failed in at least one run",
+					before: ["absent"],
+					after: ["failed"],
+				},
+				{
+					title: titled(addedSkipped),
 					reason: "skipped in at least one run",
 					before: ["absent"],
 					after: ["skipped"],
@@ -714,7 +746,7 @@ test(
 );
 
 test(
-	"a skipped runner result does not hide a failed attempt",
+	"a skipped runner result does not hide a failed last completed attempt",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const broken = "adds a late fee";
@@ -741,7 +773,7 @@ test(
 );
 
 test(
-	"a failed runner result is reported alongside a passed result",
+	"a failed runner result reports the test as failed even when another result passed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const broken = "adds a late fee";
@@ -816,6 +848,34 @@ test(
 					reason: "failed in at least one run",
 					before: ["passed"],
 					after: ["skipped", "failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a test skipped in one run and retried in another is listed as skipped",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const title = "exports a file";
+			const runs = await recordRepeatedRuns(scope, {
+				before: [[title]],
+				after: [
+					[{ title, behavior: "is skipped" }],
+					[{ title, behavior: "passes on retry" }],
+				],
+			});
+			return { compare, runs, title };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { title }) => {
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(title),
+					reason: "skipped in at least one run",
+					before: ["passed"],
+					after: ["skipped", "retried"],
 				},
 			]);
 		},
@@ -915,6 +975,37 @@ test(
 						reason: "missing from at least one run",
 						before: ["passed"],
 						after: ["absent", "unknown"],
+					}),
+				]),
+			);
+		},
+	}),
+);
+
+test(
+	"a test absent from a completed run is reported as missing even when it started in an interrupted run",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const first = "draws a trend";
+			const missing = "exports a file";
+			const runs = await recordRepeatedRuns(scope, {
+				before: [[first, missing]],
+				after: [[first], [missing, first]],
+			});
+			const [, interruptedRun] = runs.after;
+			if (!interruptedRun) throw new Error("Expected a second after run");
+			await interruptDuringFirstTest(interruptedRun);
+			return { compare, runs, missing };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { missing }) => {
+			expect(workload.notCompared).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						title: titled(missing),
+						reason: "missing from at least one run",
+						before: ["passed"],
+						after: ["absent", "incomplete"],
 					}),
 				]),
 			);
@@ -1161,7 +1252,7 @@ test(
 );
 
 test(
-	"a title absent from one entire side is added or removed only if present in every run of the other",
+	"a title absent from one entire side is added or removed only if every run on the other side passed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const always = "draws a trend";
