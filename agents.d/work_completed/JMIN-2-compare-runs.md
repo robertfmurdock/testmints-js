@@ -90,6 +90,12 @@ A maintainer removes a wait from setup. In a second scenario the same wait moves
   summed work could include tests that were listed but not compared. A temporary fault confirmed
   that every example still passed. The repeated-run example now catches it. Corrected the name
   and the script’s wording, then repeated the affected faults.
+- Second body review — a fourth reader also saw the script and proposed four mistakes. All passed
+  every example. Verify or teardown could show another phase’s time. Totals could leave out
+  teardown. A test that was retried or failed only in the before runs could be ranked as a saving.
+  An incomplete run could be listed without its ID. Strengthened three examples and replaced the
+  setup-only zero baseline with one that covers every phase. Ran all 23 faults collected so far,
+  trying the reviewed ones on both sides or phases, and each was caught.
 - Limits: the script always reports elapsed time as unknown, so that assertion only guards
   against presenting another number as elapsed time. At about 200 lines, mostly for matching
   and classification, the script is long for an example. Comparison stays in the script.

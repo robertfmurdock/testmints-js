@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
 import { createMint } from "../src/vitest.js";
 import {
@@ -7,7 +8,6 @@ import {
 	recordRuns,
 	titled,
 } from "./comparison.js";
-import type { SuiteTest } from "./fixtures/board-suite.case.js";
 
 // Compiles examples/compare.mts once and runs it from the command line.
 const mint = createMint(
@@ -65,6 +65,36 @@ test(
 				},
 			]);
 			expect(summedWork.deltaMs).toBe(-removedMs);
+		},
+	}),
+);
+
+test(
+	"every phase is reported and counted in the total, even one that cost nothing before",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const title = "exports a file";
+			const runs = await recordRuns(scope, {
+				before: [
+					{ title, setupMs: 100, exerciseMs: 20, verifyMs: 5, teardownMs: 0 },
+				],
+				after: [
+					{ title, setupMs: 60, exerciseMs: 25, verifyMs: 8, teardownMs: 40 },
+				],
+			});
+			return { compare, runs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ ranking }) => {
+			expect(ranking).toMatchObject([
+				{
+					setup: { deltaMs: -40 },
+					exercise: { deltaMs: 5 },
+					verify: { deltaMs: 3 },
+					teardown: { before: { medianMs: 0 }, deltaMs: 40 },
+					total: { deltaMs: -40 + 5 + 3 + 40 },
+				},
+			]);
 		},
 	}),
 );
@@ -154,48 +184,50 @@ test(
 );
 
 test(
-	"a test that was retried, failed, skipped or run without mint is listed instead of ranked",
+	"a test that was retried, failed, skipped or run without mint, before or after, is listed instead of ranked",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const changed: (SuiteTest & { outcome: string })[] = [
-				{
-					title: "loads the build status",
-					behavior: "passes on retry",
-					outcome: "retried",
-				},
-				{
-					title: "names the build owner",
-					behavior: "fails",
-					outcome: "failed",
-				},
-				{
-					title: "exports the history",
-					behavior: "is skipped",
-					outcome: "skipped",
-				},
-				{
-					title: "links to the board",
-					behavior: "runs without mint",
-					outcome: "passed without timings",
-				},
-			];
+			const steadied = "loads the build status";
+			const broken = "names the build owner";
+			const disabled = "exports the history";
+			const converted = "links to the board";
 			const runs = await recordRuns(scope, {
-				before: changed.map(({ title }) => title),
-				after: changed,
+				before: [
+					{ title: steadied, behavior: "passes on retry" },
+					{ title: broken, behavior: "passes" },
+					{ title: disabled, behavior: "passes" },
+					{ title: converted, behavior: "runs without mint" },
+				],
+				after: [
+					{ title: steadied, behavior: "passes" },
+					{ title: broken, behavior: "fails" },
+					{ title: disabled, behavior: "is skipped" },
+					{ title: converted, behavior: "passes" },
+				],
 			});
-			return { compare, runs, changed };
+			return { compare, runs, steadied, broken, disabled, converted };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload, ranking }, { changed }) => {
-			const listed = changed.map(({ title, outcome }) => ({
+		verify: (
+			{ workload, ranking },
+			{ steadied, broken, disabled, converted },
+		) => {
+			const listed = (title: string, before: string, after: string) => ({
 				title: titled(title),
 				reason: "needs exactly one attempt, passing and timed, in every run",
-				before: ["passed"],
-				after: [outcome],
-			}));
+				before: [before],
+				after: [after],
+			});
 			expect(ranking).toEqual([]);
-			expect(workload.notCompared).toEqual(expect.arrayContaining(listed));
-			expect(workload.notCompared).toHaveLength(changed.length);
+			expect(workload.notCompared).toEqual(
+				expect.arrayContaining([
+					listed(steadied, "retried", "passed"),
+					listed(broken, "passed", "failed"),
+					listed(disabled, "passed", "skipped"),
+					listed(converted, "passed without timings", "passed"),
+				]),
+			);
+			expect(workload.notCompared).toHaveLength(4);
 		},
 	}),
 );
@@ -245,33 +277,6 @@ test(
 );
 
 test(
-	"a test that had no setup cost shows how many milliseconds were added",
-	mint({
-		setup: async ({ compare }, { scope }) => {
-			const addedMs = 40;
-			const trend = { title: "draws a trend", setupMs: 0, verifyMs: 70 };
-			const runs = await recordRuns(scope, {
-				before: [trend],
-				after: [{ ...trend, setupMs: addedMs }],
-			});
-			return { compare, runs, addedMs };
-		},
-		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ ranking }, { addedMs }) => {
-			expect(ranking).toMatchObject([
-				{
-					setup: {
-						before: { medianMs: 0 },
-						after: { medianMs: addedMs },
-						deltaMs: addedMs,
-					},
-				},
-			]);
-		},
-	}),
-);
-
-test(
 	"tests that share a title are listed instead of compared, because nothing shows which is which",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -296,7 +301,7 @@ test(
 );
 
 test(
-	"an interrupted run leaves its missing test unknown instead of calling it removed",
+	"after an interruption, the unfinished test is incomplete and one that never started is unknown, not removed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const interrupted = "draws a trend";
@@ -309,9 +314,12 @@ test(
 			return { compare, runs, interrupted, neverStarted };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload }, { interrupted, neverStarted }) => {
+		verify: ({ workload }, { runs, interrupted, neverStarted }) => {
 			expect(workload.incompleteRuns).toMatchObject([
-				{ diagnostics: [expect.stringContaining("Incomplete attempt")] },
+				{
+					runId: basename(runs.after),
+					diagnostics: [expect.stringContaining("Incomplete attempt")],
+				},
 			]);
 			expect(workload.removed).toEqual([]);
 			const outcomeAfter = (title: string, outcome: string) =>
@@ -332,6 +340,8 @@ test(
 		setup: async ({ compare }, { scope }) => {
 			const always = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
 			const sometimes = { title: "exports a file", setupMs: 500, verifyMs: 5 };
+			// It ran in half of the before runs and a third of the after runs.
+			// Counting its time would look like a saving.
 			const runs = await recordRepeatedRuns(scope, {
 				before: [[always, sometimes], [always]],
 				after: [[always], [always, sometimes], [always]],

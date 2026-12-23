@@ -14,6 +14,7 @@ export interface Timing {
 	setupMs: number;
 	exerciseMs?: number;
 	verifyMs: number;
+	teardownMs?: number;
 	/** Where the test sits in a flat suite, to tell apart tests that share a title. */
 	position?: number;
 	/** When the attempt began, relative to the start of the recording. */
@@ -36,7 +37,7 @@ export async function setTimings(directory: string, timings: Timing[]) {
 				setup: timing.setupMs,
 				exercise: timing.exerciseMs ?? 1,
 				verify: timing.verifyMs,
-				teardown: 0,
+				teardown: timing.teardownMs ?? 0,
 			};
 			event.durationMs = durations[event.phase];
 		}
