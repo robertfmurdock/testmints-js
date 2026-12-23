@@ -15,6 +15,11 @@ Organize related tests so readers can learn the feature in order. Start with the
 example, then build toward cases that introduce additional options, runner behavior, or failure
 handling. Let earlier examples teach the concepts that later ones rely on.
 
+Some tests answer everyday questions and others are deep in the weeds. Most suites need both. Being
+an edge case is no excuse for being hard to read. Make each one the most readable version of that
+kind of test. Name the values by the part they play in the scenario and show only the facts that
+decide the outcome.
+
 Readers should spend their effort understanding the feature. An example about concurrent
 sign-in can assume familiarity with promises. Readers should still see which requests overlap
 and why one sign-in serves both without first learning how the test harness works.
@@ -23,6 +28,22 @@ Every example should earn its place. Ask both questions about each test.
 
 - What would someone learn from reading this example?
 - What desirable behavior could we lose without this evidence?
+
+### What a test makes permanent
+
+A test tells the next person that we want this behavior kept. Before adding one, ask whether anyone
+would miss the behavior, and whether a change we’d welcome would break the test.
+
+Watch for tests that record what a dependency happens to do or a limitation we’d gladly lose. One
+example showed that inserting a test stopped the one below it from being compared, because Vitest
+numbers tests by position. Better IDs in Vitest would have broken it. The matching rule was the real
+problem. The example now shows that inserting a test leaves the others comparable.
+
+When a test can only describe a limitation, question the design first. If the limitation stays,
+write it in the documentation or the work card. A deliberate refusal is different. Reporting an
+elapsed time as unknown protects readers from a number we can’t support.
+
+### Shape each scenario
 
 Prefer linear setup, exercise, verification, and teardown. Keep assertions in `verify` whenever the
 scenario permits it. A test can have several assertions when they describe one scenario; do not
@@ -50,12 +71,48 @@ record the limitation and the nearest representative evidence.
 
 ## Review tests as documentation
 
-Before finishing a change, read the affected suite in order as someone discovering the feature.
-Can you follow the progression, see which relationships determine the outcome, and understand
-why you would want to write your own tests this way?
+Before finishing a change, read the test names alone. Together they should tell someone what the
+feature does and which rules it follows. Then read the affected suite in order as someone
+discovering the feature. Can you follow the progression, see which relationships determine the
+outcome, and understand why you would want to write your own tests this way?
 
 A test can catch exactly the right mistake and still leave a reader wondering why it matters.
 Review the strength of the evidence and the clarity of the explanation separately.
+
+### The bar is 9 out of 10
+
+That applies to readability and to communicating the feature, and 10 is better. The reader decides
+whether a suite gets there. An author’s own score is not evidence, so don’t offer one as a reason
+to call the work done.
+
+Report what a reader could check instead.
+
+- Name the weakest example, what a newcomer would misunderstand, and what would fix it. Fix it, or
+  explain why it stays.
+- For a new or reworked suite, [ask a fresh reader](#ask-a-fresh-reader). Treat each wrong guess as
+  a gap.
+- Judge the suite against the questions in this document. Tests already in the repository may fall
+  short of the bar. Being checked in doesn’t make one a 9, and matching its neighbors doesn’t
+  either.
+
+If someone asks for a score, lead with the gaps. Finding none usually means looking again.
+
+### Ask a fresh reader
+
+A small subagent is cheap and hasn’t absorbed your reasons. Tell it nothing about your assessment.
+Ask for specific problems instead of a score or praise.
+
+1. **Check the names.** Give it only the test names, in order, with a sentence of background. Tell it
+   not to open any files. Ask what the feature does, which rule each name describes, whether it is
+   sure or guessing, and which words could mean two things.
+2. **Check that the bodies match.** Give the same reader the test file. Ask where a body shows a
+   different rule from its name, and where the expected result doesn’t follow from the setup. Have it
+   say when it needed a helper to understand a test, which test explains the least, and whether any
+   test preserves a limitation or an accident.
+3. **Decide what to change.** Compare its answers with what the tests really promise. The reader can
+   be wrong, so weigh each suggestion and say which ones you declined.
+4. **Check again with someone new.** The first reader already knows the answers. Repeat the first step
+   after changing names and the second after changing bodies.
 
 ## Make tests easy to read and hard to accidentally bypass
 

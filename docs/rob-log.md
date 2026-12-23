@@ -1,0 +1,81 @@
+# RoB’s words on Testmints for TypeScript
+
+Dated excerpts from working conversations, in RoB’s original wording. The surrounding text gives
+the question under discussion and what changed. The [project philosophy](project-philosophy.md)
+holds the current guidance. Keep earlier entries when an idea changes and append the new direction
+with its context.
+
+The Kotlin repository keeps an
+[earlier log](https://github.com/robertfmurdock/testmints/blob/master/docs/design/testmints-skill/rob-log.md)
+about testing and the shared skill.
+
+## 2026-12-23 — Can the tests explain the feature?
+
+The [run comparison tests](../test/compare.test.ts) for
+[JMIN-2](../agents.d/work_completed/JMIN-2-compare-runs.md) passed, and each deliberate fault had
+failed the right assertion. RoB kept asking for a different kind of review.
+
+> how well does this fit with the repo's design goals and philosophy
+
+> how well do these tests represent the value of testmints
+
+> out of ten, how would you review these tests for readability and communicating what the features are
+
+Claude scored them 8 for readability and 7 for communicating the features. No test name mentioned
+that the report ranks tests by setup saved.
+
+> i want to get them to 9
+
+The names now state what the report does, and the first example shows the real command-line flags.
+See [reviewing tests as documentation](project-philosophy.md#review-tests-as-documentation).
+RoB later [made 9 the bar](#2026-12-23--the-bar-and-who-decides) for the repository.
+
+## 2026-12-23 — Tests in the weeds
+
+Claude had called some of the gaps in those tests “partly fine” because other files were the
+showcase for writing tests with Testmints.
+
+> yes. and we want all of the tests to be good examples, but some are more mainstream and some are more in the weeds. thats normal, lots of suites need that. so we want them to be the best more readable version of an in the weeds test as it gets
+
+The suite was reordered to go from everyday questions to unusual ones. Each example now carries
+its deciding facts from setup into verification. See
+[tests are the first-class examples](project-philosophy.md#tests-are-the-first-class-examples).
+
+## 2026-12-23 — What a test makes permanent
+
+The seventh comparison example said that inserting a test changes the ID of the one below it, so
+that test is no longer compared.
+
+> is 7 an intended thing or are we cementing something vitest just happpens to do
+
+Vitest numbers tests by position. The example would have failed if Vitest made its IDs stable, and
+the rule behind it stopped useful comparisons. Claude proposed matching on the full title instead.
+
+> yeah its bad to add tests that make something we dont want or dont care about permenant
+
+The example now shows that inserting a test leaves the others comparable. See
+[what a test makes permanent](project-philosophy.md#what-a-test-makes-permanent).
+
+## 2026-12-23 — The bar, and who decides
+
+Claude asked whether 9 out of 10 should apply to every suite.
+
+> yeah in this repo it is the bar. 10/10 better tho. im a little nervous that agents will just start reviewing themselves more generously though if we write that down, esp if they look at other tests checked in and think oh that must be a 9 or 10
+
+It had already happened. Claude rated the comparison tests about a 9 after its own edits. RoB’s next
+question found that the seventh example preserved a Vitest quirk.
+
+The guidance states the bar and asks authors for specific gaps instead of a score. It also says not
+to use checked-in tests as the measure. See [the bar](project-philosophy.md#the-bar-is-9-out-of-10).
+Whether this keeps reviews honest remains open.
+
+> if its cheap, a subagent might be more objective?
+
+A small subagent read only the test names and then the suite. From the names it thought tests that
+share a title were matched, when they aren’t compared at all. It also took “a wait only moved” to
+mean time moving between tests. Claude had missed both. A second reader described every rule
+correctly from the revised names.
+
+> include the suggestion abiut how tonuse an agent to check test names and check that test bodies align with the names, etc
+
+See [ask a fresh reader](project-philosophy.md#ask-a-fresh-reader).

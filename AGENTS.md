@@ -3,6 +3,11 @@
 Read [the project philosophy](docs/project-philosophy.md) before making a design, API, or test-suite
 decision. It is the short source of truth for the project’s values and working agreement.
 
+[RoB’s log](docs/rob-log.md) preserves the comments behind some of that guidance. Read the relevant
+entries before revising it. When RoB gives or changes lasting direction, append a dated entry that
+quotes the words verbatim, with context and interpretation kept separate. Update the philosophy
+to match and link the two, or note what remains open. Leave out routine requests.
+
 Run `npm run check` before declaring changes to code, tests, or build configuration complete.
 For reviews, planning, and prose-only edits, run checks when they help answer the task.
 
