@@ -148,7 +148,19 @@ export async function dropRunnerResults(directory: string) {
 }
 
 /** Add a skipped runner result for the first test while leaving earlier results intact. */
-export async function addSkippedRunnerResult(directory: string) {
+export function addSkippedRunnerResult(directory: string) {
+	return addRunnerResult(directory, "skipped");
+}
+
+/** Add a failed runner result for the first test while leaving earlier results intact. */
+export function addFailedRunnerResult(directory: string) {
+	return addRunnerResult(directory, "failed");
+}
+
+async function addRunnerResult(
+	directory: string,
+	status: "failed" | "skipped",
+) {
 	const path = resolve(directory, "events", "runner.ndjson");
 	const results = (await readFile(path, "utf8"))
 		.trim()
@@ -156,7 +168,7 @@ export async function addSkippedRunnerResult(directory: string) {
 		.map((line) => JSON.parse(line));
 	const [first] = results;
 	if (!first) throw new Error("Expected a runner result");
-	const added = { ...first, status: "skipped" };
+	const added = { ...first, status };
 	await writeFile(
 		path,
 		`${[...results, added].map((result) => JSON.stringify(result)).join("\n")}\n`,

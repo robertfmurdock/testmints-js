@@ -3,6 +3,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { createMint } from "../src/vitest.js";
 import {
 	addExtraSetupPhase,
+	addFailedRunnerResult,
 	addSkippedRunnerResult,
 	compileComparison,
 	damageFirstVerification,
@@ -662,12 +663,44 @@ test(
 				before: [skipped],
 				after: [skipped],
 			});
-			await skipRunnerResult(runs.after);
+			// The runner reported both a passed and a skipped result for the test.
+			await addSkippedRunnerResult(runs.after);
 			return { compare, runs, skipped };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
 		verify: ({ workload, ranking }, { skipped }) => {
 			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(skipped),
+					reason: "skipped in at least one run",
+					before: ["passed"],
+					after: ["skipped"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a skipped runner result marks a test skipped even with an incomplete later attempt",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const skipped = "exports a file";
+			const runs = await recordRuns(scope, {
+				before: [skipped],
+				after: [skipped],
+			});
+			await startIncompleteAttempt(runs.after);
+			await skipRunnerResult(runs.after);
+			return { compare, runs, skipped };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { runs, skipped }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.after) },
+			]);
 			expect(workload.notCompared).toMatchObject([
 				{
 					title: titled(skipped),
@@ -690,6 +723,34 @@ test(
 				after: [{ title: broken, behavior: "fails every attempt" }],
 			});
 			await skipRunnerResult(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { broken }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a failed runner result is reported alongside a passed result",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [broken],
+			});
+			// The timed attempt passed, but another runner result failed.
+			await addFailedRunnerResult(runs.after);
 			return { compare, runs, broken };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
@@ -862,7 +923,7 @@ test(
 );
 
 test(
-	"a duplicate title is reported ahead of a failure elsewhere",
+	"a duplicate title reason takes priority over a failure for the same title",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const title = "renders a panel";
