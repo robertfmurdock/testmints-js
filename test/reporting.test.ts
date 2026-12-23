@@ -33,6 +33,7 @@ test(
 			expect(stdout).toContain("test/fixtures/reporting.case.ts");
 			const { manifest, events, results } = await recordingIn(directory);
 			expect(manifest.status).toBe("complete");
+			expect(manifest.verdict).toBe("passed");
 			expect(manifest.producerFiles).toHaveLength(1);
 			expect(events).toMatchObject([
 				{ kind: "attempt.start" },
@@ -83,7 +84,62 @@ test(
 );
 
 test(
-	"Vitest gives nested and skipped tests the same file-qualified title across files",
+	"a single configured reporter still runs alongside Testmints",
+	mint({
+		setup: ({ scope }) => temporaryDirectory(scope, "single reporter run"),
+		exercise: (directory) =>
+			runVitestWithConfig(
+				"test/fixtures/reporting.single-reporter.config.ts",
+				directory,
+				"test/fixtures/reporting.case.ts",
+			),
+		verify: async ({ stdout }, directory) => {
+			expect(stdout).toContain("downloads a member report");
+			const { manifest, results } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			expect(results).toMatchObject([
+				{
+					status: "passed",
+					title: expect.stringContaining("test/fixtures/reporting.case.ts"),
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"the plugin preserves a single configured reporter when building its config",
+	mint({
+		setup: async () => {
+			const plugin = testmintsVitest({ outputDir: ".unused" });
+			if (typeof plugin.config !== "function")
+				throw new Error("Expected plugin config hook");
+			const config = await plugin.config.call(
+				{
+					debug: () => undefined,
+					error: (message) => {
+						throw new Error(String(message));
+					},
+					info: () => undefined,
+					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
+					warn: () => undefined,
+				},
+				{ test: { reporters: "verbose" } },
+				{ mode: "test", command: "serve" },
+			);
+			const reporters = config?.test?.reporters;
+			return Array.isArray(reporters) ? reporters : [];
+		},
+		exercise: (reporters) => reporters,
+		verify: (reporters) => {
+			expect(reporters).toContain("verbose");
+			expect(reporters).toHaveLength(2);
+		},
+	}),
+);
+
+test(
+	"Vitest gives nested and skipped tests file-qualified titles that include their file",
 	mint({
 		setup: ({ scope }) =>
 			writeNestedSuite(scope, {
@@ -133,7 +189,7 @@ test(
 );
 
 test(
-	"Vitest afterAll surfaces shared disposal failure at suite shutdown",
+	"a Vitest afterAll disposal failure surfaces the shared resource error",
 	mint({
 		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
 		exercise: (directory) =>
@@ -148,7 +204,7 @@ test(
 );
 
 test(
-	"a direct producer write failure makes the run manifest incomplete",
+	"a producer failure marker makes a completed manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
@@ -199,6 +255,9 @@ test(
 				error,
 			);
 			expect(manifest.status).toBe("incomplete");
+			expect(manifest.producerFiles).toEqual([
+				`producer-${process.pid}-${threadId}.ndjson`,
+			]);
 			expect(manifest.failureFiles).toEqual([
 				`producer-${process.pid}-${threadId}.failure.json`,
 			]);
