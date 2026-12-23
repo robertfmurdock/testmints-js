@@ -3,6 +3,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { createMint } from "../src/vitest.js";
 import {
 	addExtraSetupPhase,
+	addSkippedRunnerResult,
 	compileComparison,
 	damageFirstVerification,
 	dropRunnerResults,
@@ -591,6 +592,36 @@ test(
 );
 
 test(
+	"a test that recovered then was interrupted on another retry is reported as retried",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const flaky = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [flaky],
+				after: [{ title: flaky, behavior: "passes on retry" }],
+			});
+			await startIncompleteAttempt(runs.after);
+			await dropRunnerResults(runs.after);
+			return { compare, runs, flaky };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { runs, flaky }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.after) },
+			]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(flaky),
+					reason: "retried in at least one run",
+					before: ["passed"],
+					after: ["retried"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
 	"a passed then failed attempt remains failed when a later attempt is interrupted",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -643,6 +674,59 @@ test(
 					reason: "skipped in at least one run",
 					before: ["passed"],
 					after: ["skipped"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a skipped runner result does not hide a failed attempt",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			await skipRunnerResult(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { broken }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a failed runner result is reported ahead of a skipped result",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			await addSkippedRunnerResult(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { broken }) => {
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
 				},
 			]);
 		},
@@ -746,6 +830,38 @@ test(
 );
 
 test(
+	"a test absent from a completed run is reported as missing even when another run was interrupted",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const first = "draws a trend";
+			const missing = "exports a file";
+			const runs = await recordRepeatedRuns(scope, {
+				before: [[first, missing]],
+				after: [[first], [first, missing]],
+			});
+			// The second after run stops during the first test, before missing starts.
+			const [, interruptedRun] = runs.after;
+			if (!interruptedRun) throw new Error("Expected a second after run");
+			await interruptDuringFirstTest(interruptedRun);
+			return { compare, runs, missing };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { missing }) => {
+			expect(workload.notCompared).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						title: titled(missing),
+						reason: "missing from at least one run",
+						before: ["passed"],
+						after: ["absent", "unknown"],
+					}),
+				]),
+			);
+		},
+	}),
+);
+
+test(
 	"a duplicate title is reported ahead of a failure elsewhere",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -816,6 +932,38 @@ test(
 					),
 				]),
 			);
+		},
+	}),
+);
+
+test(
+	"an interruption in a before run is listed in incomplete runs",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const interrupted = "draws a trend";
+			const runs = await recordRuns(scope, {
+				before: [interrupted],
+				after: [interrupted],
+			});
+			await interruptDuringFirstTest(runs.before);
+			return { compare, runs, interrupted };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { runs, interrupted }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{
+					runId: basename(runs.before),
+					diagnostics: [expect.stringContaining("Incomplete attempt")],
+				},
+			]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(interrupted),
+					reason: "interrupted in at least one run",
+					before: ["incomplete"],
+					after: ["passed"],
+				},
+			]);
 		},
 	}),
 );

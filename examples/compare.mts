@@ -68,13 +68,14 @@ function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const results = saved.testResults.filter((r) => r.testId === testId);
 	const anyFailed = attempts.some((a) => a.status === "failed");
 	if (results.some((r) => r.status === "failed")) return "failed";
-	if (results.some((r) => r.status === "skipped")) return "skipped";
 	if (attempts.length > 1) {
-		if (anyFailed && attempts.at(-1)?.status !== "passed") return "failed";
+		const lastCompleted = attempts.findLast((a) => a.status !== "incomplete");
+		if (lastCompleted?.status === "failed") return "failed";
 		if (attempts.some((a) => a.status === "passed")) return "retried";
 		return anyFailed ? "failed" : "incomplete";
 	}
 	if (anyFailed) return "failed";
+	if (results.some((r) => r.status === "skipped")) return "skipped";
 	const [recorded] = [...attempts, ...results];
 	if (recorded?.status !== "passed") return recorded?.status ?? "incomplete";
 	const phases = attempts[0]?.phases ?? [];
