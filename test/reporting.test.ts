@@ -14,6 +14,7 @@ import { expect, test, vi } from "vitest";
 
 import type { ResourceScope } from "../src/index.js";
 import {
+	appendRunnerResult,
 	completeManifest,
 	NdjsonEventSink,
 	readManifest,
@@ -76,8 +77,9 @@ test(
 				directory,
 				"test/fixtures/reporting.case.ts",
 			),
-		verify: async ({ stdout }, directory) => {
+		verify: async ({ stdout, stderr }, directory) => {
 			expect(stdout).toBe("");
+			expect(stderr).toBe("");
 			const { manifest, results } = await recordingIn(directory);
 			expect(manifest.status).toBe("complete");
 			expect(results).toMatchObject([
@@ -91,32 +93,27 @@ test(
 );
 
 test(
-	"the plugin preserves a single configured reporter when building its config",
+	"each configured reporter runs once alongside Testmints",
 	mint({
-		setup: async () => {
-			const plugin = testmintsVitest({ outputDir: ".unused" });
-			if (typeof plugin.config !== "function")
-				throw new Error("Expected plugin config hook");
-			const config = await plugin.config.call(
+		setup: ({ scope }) => temporaryDirectory(scope, "configured reporters run"),
+		exercise: (directory) =>
+			runVitestWithConfig(
+				"test/fixtures/reporting.reporters.config.ts",
+				directory,
+				"test/fixtures/reporting.case.ts",
+			),
+		verify: async ({ stdout }, directory) => {
+			expect(stdout.match(/configured reporter ran/g) ?? []).toEqual([
+				"configured reporter ran",
+			]);
+			const { manifest, results } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			expect(results).toMatchObject([
 				{
-					debug: () => undefined,
-					error: (message) => {
-						throw new Error(String(message));
-					},
-					info: () => undefined,
-					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
-					warn: () => undefined,
+					status: "passed",
+					title: expect.stringContaining("test/fixtures/reporting.case.ts"),
 				},
-				{ test: { reporters: "verbose" } },
-				{ mode: "test", command: "serve" },
-			);
-			const reporters = config?.test?.reporters;
-			return Array.isArray(reporters) ? reporters : [];
-		},
-		exercise: (reporters) => reporters,
-		verify: (reporters) => {
-			expect(reporters).toContain("verbose");
-			expect(reporters).toHaveLength(2);
+			]);
 		},
 	}),
 );
@@ -376,6 +373,40 @@ for (const scenario of [
 }
 
 test(
+	"runner results keep the reported error name and message",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(scope, "runner error detail");
+			const context = { outputDir, runId: "run-error" };
+			await startManifest(context);
+			await appendRunnerResult(context, {
+				testId: "test-1",
+				title: "report.test.ts > validates the invoice",
+				status: "failed",
+				error: new TypeError("invoice total is missing"),
+			});
+			return await readFile(
+				resolve(outputDir, context.runId, "events", "runner.ndjson"),
+				"utf8",
+			);
+		},
+		exercise: (events) =>
+			events
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line)),
+		verify: (events) => {
+			expect(events).toMatchObject([
+				{
+					status: "failed",
+					error: { name: "TypeError", message: "invoice total is missing" },
+				},
+			]);
+		},
+	}),
+);
+
+test(
 	"a Vitest runner result write failure makes the run manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
@@ -511,6 +542,7 @@ for (const scenario of [
 		title: "downloads a member report",
 		outcome: "passed",
 		status: "passed",
+		verdict: "passed",
 		verification: ["verify passed"],
 		exitCode: 0,
 	},
@@ -520,6 +552,7 @@ for (const scenario of [
 		title: "the downloaded report belongs to the requested member",
 		outcome: "failed",
 		status: "FAILED",
+		verdict: "failed",
 		verification: ["verify failed — expected", "Member: Grace", "Member: Ada"],
 		exitCode: 1,
 	},
@@ -527,10 +560,17 @@ for (const scenario of [
 	test(
 		scenario.name,
 		mint({
-			setup: ({ scope }) =>
-				recordVitestRun(scope, scenario.outcome, scenario.fixture),
-			exercise: captureInspector,
-			verify: ({ attempts, exitCode }) => {
+			setup: async ({ scope }) => {
+				const directory = await recordVitestRun(
+					scope,
+					scenario.outcome,
+					scenario.fixture,
+				);
+				return { directory, manifest: await readManifest(directory) };
+			},
+			exercise: ({ directory }) => captureInspector(directory),
+			verify: ({ attempts, exitCode }, { manifest }) => {
+				expect(manifest.verdict).toBe(scenario.verdict);
 				expect(attempts).toHaveLength(1);
 				const [attempt] = attempts;
 				expect(attempt).toContain(

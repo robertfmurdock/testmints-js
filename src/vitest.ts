@@ -205,17 +205,13 @@ export function testmintsVitest(options: TestmintsVitestOptions = {}): Plugin {
 		name: "testmints-vitest",
 		config: (config) => {
 			const configured = config.test?.reporters;
-			const reporters =
-				configured === undefined
-					? []
-					: Array.isArray(configured)
-						? configured
-						: [configured];
 			return {
 				test: {
 					provide: { testmints: context },
+					// Vitest concatenates this list with the user's configured reporters, so only
+					// add the default when the user did not configure their own list.
 					reporters: [
-						...(configured === undefined ? ["default"] : reporters),
+						...(configured === undefined ? ["default"] : []),
 						new TestmintsReporter(context),
 					],
 				},
