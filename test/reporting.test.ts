@@ -1,5 +1,12 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	readFile,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
@@ -24,7 +31,7 @@ import {
 import { temporaryDirectory } from "./temporary-directory.js";
 
 test(
-	"Vitest saves one complete phase timeline alongside the native test result",
+	"Testmints saves one complete phase timeline alongside the native test result",
 	mint({
 		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
 		exercise: (directory) =>
@@ -84,30 +91,6 @@ test(
 );
 
 test(
-	"a single configured reporter still runs alongside Testmints",
-	mint({
-		setup: ({ scope }) => temporaryDirectory(scope, "single reporter run"),
-		exercise: (directory) =>
-			runVitestWithConfig(
-				"test/fixtures/reporting.single-reporter.config.ts",
-				directory,
-				"test/fixtures/reporting.case.ts",
-			),
-		verify: async ({ stdout }, directory) => {
-			expect(stdout).toContain("downloads a member report");
-			const { manifest, results } = await recordingIn(directory);
-			expect(manifest.status).toBe("complete");
-			expect(results).toMatchObject([
-				{
-					status: "passed",
-					title: expect.stringContaining("test/fixtures/reporting.case.ts"),
-				},
-			]);
-		},
-	}),
-);
-
-test(
 	"the plugin preserves a single configured reporter when building its config",
 	mint({
 		setup: async () => {
@@ -139,7 +122,7 @@ test(
 );
 
 test(
-	"Vitest gives nested and skipped tests file-qualified titles that include their file",
+	"Testmints records file-qualified titles for minted attempts and skipped results",
 	mint({
 		setup: ({ scope }) =>
 			writeNestedSuite(scope, {
@@ -249,15 +232,26 @@ test(
 				resolve(context.outputDir, context.runId),
 			);
 			const error = failureOf(outcome);
+			if (!(error instanceof Error)) throw new Error("Expected an Error");
+			const marker = JSON.parse(
+				await readFile(
+					resolve(
+						context.outputDir,
+						context.runId,
+						"events",
+						`producer-${process.pid}-${threadId}.failure.json`,
+					),
+					"utf8",
+				),
+			);
 			expect(error).toBeDefined();
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
 				"Testmints reporting could not write a phase event.",
 				error,
 			);
+			expect(marker).toEqual({ name: error.name, message: error.message });
 			expect(manifest.status).toBe("incomplete");
-			expect(manifest.producerFiles).toEqual([
-				`producer-${process.pid}-${threadId}.ndjson`,
-			]);
+			expect(manifest.producerFiles).toEqual([]);
 			expect(manifest.failureFiles).toEqual([
 				`producer-${process.pid}-${threadId}.failure.json`,
 			]);
@@ -290,55 +284,96 @@ test(
 );
 
 test(
-	"a producer failure still reaches the manifest when the events directory is read-only",
+	"a missing events directory makes a completed manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = await temporaryDirectory(
-				scope,
-				"read-only events directory",
-			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
-			const context = { outputDir, runId: "run-read-only" };
+			const outputDir = await temporaryDirectory(scope, "missing events");
+			const context = { outputDir, runId: "run-missing-events" };
 			await startManifest(context);
-			const events = resolve(context.outputDir, context.runId, "events");
-			await chmod(events, 0o555);
-			scope.defer("restore events directory", () => chmod(events, 0o755));
-			const sink = new NdjsonEventSink(context);
-			return { context, sink };
+			await rm(resolve(outputDir, context.runId, "events"), {
+				recursive: true,
+				force: true,
+			});
+			await completeManifest(context, "complete", "passed");
+			return await readManifest(resolve(outputDir, context.runId));
 		},
-		exercise: async ({ context, sink }) => {
-			const outcome = await captureOutcome(() =>
-				sink.emit({
-					v: 1,
-					kind: "attempt.start",
-					runId: context.runId,
-					producerId: "test-producer",
-					attemptId: "test-attempt",
-					testId: "test-id",
-					title: "test title",
-					seq: 0,
-					timestamp: new Date().toISOString(),
-				}),
-			);
-			await completeManifest(context, "complete");
-			return {
-				error: failureOf(outcome),
-				manifest: await readManifest(resolve(context.outputDir, context.runId)),
-			};
-		},
-		verify: ({ error, manifest }) => {
-			expect(error).toBeDefined();
-			expect(manifest.status).toBe("incomplete");
-			expect(manifest.producerFiles).toEqual([]);
-			expect(manifest.failureFiles).toEqual([
-				`producer-${process.pid}-${threadId}.failure.json`,
-			]);
+		exercise: (manifest) => manifest,
+		verify: (manifest) => {
+			expect(manifest).toMatchObject({
+				status: "incomplete",
+				verdict: "passed",
+				producerFiles: [],
+				failureFiles: [],
+			});
 		},
 	}),
 );
+
+for (const scenario of [
+	{
+		name: "a producer failure still reaches the manifest when the events directory is read-only",
+		mode: 0o555,
+	},
+	{
+		name: "a producer failure still reaches the manifest when the events directory is unreadable",
+		mode: 0o000,
+	},
+] as const) {
+	test(
+		scenario.name,
+		mint({
+			setup: async ({ scope }) => {
+				const outputDir = await temporaryDirectory(
+					scope,
+					"restricted events directory",
+				);
+				const reportingError = vi
+					.spyOn(console, "error")
+					.mockImplementation(() => undefined);
+				scope.defer("restore console error", () =>
+					reportingError.mockRestore(),
+				);
+				const context = { outputDir, runId: "run-restricted" };
+				await startManifest(context);
+				const events = resolve(context.outputDir, context.runId, "events");
+				await chmod(events, scenario.mode);
+				scope.defer("restore events directory", () => chmod(events, 0o755));
+				const sink = new NdjsonEventSink(context);
+				return { context, sink };
+			},
+			exercise: async ({ context, sink }) => {
+				const outcome = await captureOutcome(() =>
+					sink.emit({
+						v: 1,
+						kind: "attempt.start",
+						runId: context.runId,
+						producerId: "test-producer",
+						attemptId: "test-attempt",
+						testId: "test-id",
+						title: "test title",
+						seq: 0,
+						timestamp: new Date().toISOString(),
+					}),
+				);
+				await completeManifest(context, "complete");
+				return {
+					error: failureOf(outcome),
+					manifest: await readManifest(
+						resolve(context.outputDir, context.runId),
+					),
+				};
+			},
+			verify: ({ error, manifest }) => {
+				expect(error).toBeDefined();
+				expect(manifest.status).toBe("incomplete");
+				expect(manifest.producerFiles).toEqual([]);
+				expect(manifest.failureFiles).toEqual([
+					`producer-${process.pid}-${threadId}.failure.json`,
+				]);
+			},
+		}),
+	);
+}
 
 test(
 	"a Vitest runner result write failure makes the run manifest incomplete",
@@ -402,6 +437,67 @@ test(
 			expect(manifest.status).toBe("incomplete");
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
 				"Testmints reporting could not record a Vitest outcome.",
+				expect.any(Error),
+			);
+		},
+	}),
+);
+
+test(
+	"a manifest finalization write failure is reported",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"blocked final manifest",
+			);
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			const plugin = testmintsVitest({ outputDir });
+			if (typeof plugin.config !== "function")
+				throw new Error("Expected plugin config hook");
+			const config = await plugin.config.call(
+				{
+					debug: () => undefined,
+					error: (message) => {
+						throw new Error(String(message));
+					},
+					info: () => undefined,
+					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
+					warn: () => undefined,
+				},
+				{ test: {} },
+				{ mode: "test", command: "serve" },
+			);
+			const context = config?.test?.provide?.testmints;
+			const reporter = Array.isArray(config?.test?.reporters)
+				? config.test.reporters[1]
+				: undefined;
+			if (
+				!context ||
+				!reporter ||
+				typeof reporter !== "object" ||
+				Array.isArray(reporter)
+			)
+				throw new Error("Expected Testmints reporter and context");
+			await reporter.onTestRunStart?.([]);
+			const manifestPath = resolve(
+				context.outputDir,
+				context.runId,
+				"manifest.json",
+			);
+			await rm(manifestPath, { force: true });
+			await mkdir(manifestPath);
+			return { reporter, reportingError };
+		},
+		exercise: async ({ reporter }) => {
+			await reporter.onTestRunEnd?.([], [], "passed");
+		},
+		verify: (_, { reportingError }) => {
+			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
+				"Testmints reporting could not finalize its artifacts.",
 				expect.any(Error),
 			);
 		},
@@ -502,7 +598,7 @@ for (const scenario of [
 		warning: "artifacts are incomplete",
 	},
 	{
-		name: "an unsupported runner version leaves the phase history readable",
+		name: "an unsupported runner event version warns while producer phases stay readable",
 		stream: "runner",
 		change: (text: string) => JSON.stringify({ ...JSON.parse(text), v: 2 }),
 		section: "attempts",

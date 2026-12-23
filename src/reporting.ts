@@ -132,21 +132,40 @@ export async function completeManifest(
 	let producerFiles: string[] = [];
 	let failureFiles: string[] = [];
 	try {
-		const files = await readdir(events);
-		producerFiles = files.filter(
-			(file) => file.startsWith("producer-") && file.endsWith(".ndjson"),
-		);
-		failureFiles = files.filter(
-			(file) => file.startsWith("producer-") && file.endsWith(".failure.json"),
-		);
-		const fallbackFiles = (await readdir(directory)).filter(
-			(file) => file.startsWith("producer-") && file.endsWith(".failure.json"),
-		);
-		failureFiles = [...new Set([...failureFiles, ...fallbackFiles])];
-		if (failureFiles.length > 0) status = "incomplete";
+		const entries = await readdir(events, { withFileTypes: true });
+		producerFiles = entries
+			.filter(
+				(entry) =>
+					entry.isFile() &&
+					entry.name.startsWith("producer-") &&
+					entry.name.endsWith(".ndjson"),
+			)
+			.map((entry) => entry.name);
+		failureFiles = entries
+			.filter(
+				(entry) =>
+					entry.isFile() &&
+					entry.name.startsWith("producer-") &&
+					entry.name.endsWith(".failure.json"),
+			)
+			.map((entry) => entry.name);
 	} catch {
 		status = "incomplete";
 	}
+	try {
+		const fallbackFiles = (await readdir(directory, { withFileTypes: true }))
+			.filter(
+				(entry) =>
+					entry.isFile() &&
+					entry.name.startsWith("producer-") &&
+					entry.name.endsWith(".failure.json"),
+			)
+			.map((entry) => entry.name);
+		failureFiles = [...new Set([...failureFiles, ...fallbackFiles])];
+	} catch {
+		status = "incomplete";
+	}
+	if (failureFiles.length > 0) status = "incomplete";
 	await writeFile(
 		resolve(directory, "manifest.json"),
 		JSON.stringify({
