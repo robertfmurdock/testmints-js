@@ -106,14 +106,16 @@ Ask for specific problems instead of a score or praise.
    not to open any files. Ask what the feature does, which rule each name describes, whether it is
    sure or guessing, and which words could mean two things.
 2. **Check that the bodies match.** Give the same reader the test file. Ask where a body shows a
-   different rule from its name, and where the expected result doesn’t follow from the setup. Ask
-   which broken behavior would still pass, then try the plausible ones as temporary faults. Have it
+   different rule from its name, and where the expected result doesn’t follow from the setup. Have it
    say when it needed a helper to understand a test, which test explains the least, and whether any
    test preserves a limitation or an accident.
-3. **Decide what to change.** Compare its answers with what the tests really promise. The reader can
+3. **Look for mistakes that would still pass.** Now show it the implementation. Ask for a few
+   plausible one-line mistakes that every test would miss, with the exact change and what a user
+   would see. Try each as a temporary fault. Strengthen an existing example before adding another.
+4. **Decide what to change.** Compare its answers with what the tests really promise. The reader can
    be wrong, so weigh each suggestion and say which ones you declined.
-4. **Check again with someone new.** The first reader already knows the answers. Repeat the first step
-   after changing names and the second after changing bodies.
+5. **Check again with someone new.** The first reader already knows the answers. Repeat the first step
+   after changing names and the others after changing bodies.
 
 ## Make tests easy to read and hard to accidentally bypass
 
