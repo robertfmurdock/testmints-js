@@ -85,6 +85,11 @@ A maintainer removes a wait from setup. In a second scenario the same wait moves
 - Fresh reader review — a subagent given only the test names misread three of them, then found
   the overlap example hardest to follow. Clarified the names and named the two overlap runs. A
   second reader who had seen none of this described all ten rules correctly from the new names.
+- Fresh body review — a third reader saw that one name made elapsed time sound unknown only when
+  tests overlap, and that the reason given for a retried test was unclear. It also suspected that
+  summed work could include tests that were listed but not compared. A temporary fault confirmed
+  that every example still passed. The repeated-run example now catches it. Corrected the name
+  and the script’s wording, then repeated the affected faults.
 - Limits: the script always reports elapsed time as unknown, so that assertion only guards
   against presenting another number as elapsed time. At about 200 lines, mostly for matching
   and classification, the script is long for an example. Comparison stays in the script.

@@ -189,7 +189,7 @@ test(
 		verify: ({ workload, ranking }, { changed }) => {
 			const listed = changed.map(({ title, outcome }) => ({
 				title: titled(title),
-				reason: "needs one passing attempt in every run",
+				reason: "needs exactly one attempt, passing and timed, in every run",
 				before: ["passed"],
 				after: [outcome],
 			}));
@@ -201,23 +201,27 @@ test(
 );
 
 test(
-	"when tests overlap, summed work can rise while the run finishes sooner, so elapsed time stays unknown",
+	"elapsed time is left unknown, because summed work can rise while overlapping tests finish sooner",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const testMs = 100;
 			const slowerMs = 50;
+			const exerciseMs = 10;
+			const verifyMs = 10;
 			const between = (startsAtMs: number, endsAtMs: number) => ({
 				startsAtMs,
-				setupMs: endsAtMs - startsAtMs - 20,
-				exerciseMs: 10,
-				verifyMs: 10,
+				setupMs: endsAtMs - startsAtMs - exerciseMs - verifyMs,
+				exerciseMs,
+				verifyMs,
 			});
 			const trend = "draws a trend";
 			const status = "refreshes the build status";
+			// Finishes after 200 ms.
 			const oneAfterAnother = [
 				{ title: trend, ...between(0, testMs) },
 				{ title: status, ...between(testMs, 2 * testMs) },
 			];
+			// Finishes after 150 ms, though each test got slower.
 			const sideBySide = [
 				{ title: trend, ...between(0, testMs + slowerMs) },
 				{ title: status, ...between(0, testMs + slowerMs) },
@@ -274,6 +278,7 @@ test(
 			const title = "renders a panel";
 			const quick = { title, setupMs: 10, verifyMs: 5 };
 			const slow = { title, setupMs: 500, verifyMs: 5 };
+			// Only the order changes. Neither test got faster.
 			const runs = await recordRuns(scope, {
 				before: [slow, quick],
 				after: [quick, slow],
@@ -322,28 +327,28 @@ test(
 );
 
 test(
-	"a test missing from only some of the repeated runs is listed instead of compared",
+	"a test missing from only some of the repeated runs is listed and left out of the summed work",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const always = "draws a trend";
-			const sometimes = "refreshes the build status";
+			const always = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
+			const sometimes = { title: "exports a file", setupMs: 500, verifyMs: 5 };
 			const runs = await recordRepeatedRuns(scope, {
 				before: [[always, sometimes], [always]],
-				after: [[always, sometimes], [always]],
+				after: [[always], [always, sometimes], [always]],
 			});
 			return { compare, runs, always, sometimes };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload, ranking }, { always, sometimes }) => {
-			expect(ranking).toMatchObject([{ title: titled(always) }]);
+		verify: ({ workload, ranking, summedWork }, { always, sometimes }) => {
+			expect(ranking).toMatchObject([{ title: titled(always.title) }]);
+			expect(summedWork.deltaMs).toBe(0);
 			expect(workload.added).toEqual([]);
 			expect(workload.removed).toEqual([]);
 			expect(workload.notCompared).toMatchObject([
 				{
-					title: titled(sometimes),
-					reason: "needs one passing attempt in every run",
+					title: titled(sometimes.title),
 					before: ["passed", "absent"],
-					after: ["passed", "absent"],
+					after: ["absent", "passed", "absent"],
 				},
 			]);
 		},

@@ -121,7 +121,7 @@ function reasonNotToCompare(title: string) {
 	if (presences.includes("several tests"))
 		return "several tests share this title";
 	if (presences.some((presence) => presence !== "passed"))
-		return "needs one passing attempt in every run";
+		return "needs exactly one attempt, passing and timed, in every run";
 	return undefined;
 }
 
