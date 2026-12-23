@@ -66,15 +66,23 @@ function recordedRun(saved: SavedRun): RecordedRun {
 function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const attempts = saved.attempts.filter((a) => a.testId === testId);
 	const results = saved.testResults.filter((r) => r.testId === testId);
-	const neverPassed =
-		attempts.length > 0 && attempts.every((a) => a.status === "failed");
-	if (neverPassed || results.some((r) => r.status === "failed"))
-		return "failed";
-	if (attempts.length > 1) return "retried";
+	const anyFailed = attempts.some((a) => a.status === "failed");
+	if (results.some((r) => r.status === "failed")) return "failed";
+	if (attempts.length > 1) {
+		if (attempts.some((a) => a.status === "passed")) return "retried";
+		return anyFailed ? "failed" : "incomplete";
+	}
+	if (anyFailed) return "failed";
 	const [recorded] = [...attempts, ...results];
 	if (recorded?.status !== "passed") return recorded?.status ?? "incomplete";
-	const timedPhases = attempts[0]?.phases.filter((p) => p.status === "passed");
-	return timedPhases?.length === 4 ? "passed" : "passed without timings";
+	const phases = attempts[0]?.phases ?? [];
+	const timed =
+		phases.length === 4 &&
+		phases.every((phase) => phase.status === "passed") &&
+		["setup", "exercise", "verify", "teardown"].every((name) =>
+			phases.some((phase) => phase.phase === name),
+		);
+	return timed ? "passed" : "passed without timings";
 }
 
 // Decide which tests did the same job in every run.
@@ -89,11 +97,21 @@ function compareWorkload() {
 			before: before.map((run) => presenceIn(run, title)),
 			after: after.map((run) => presenceIn(run, title)),
 		};
-		const reason = reasonNotToCompare(title);
-		if (outcomes.before.every(isAbsent)) added.push(title);
-		else if (outcomes.after.every(isAbsent)) removed.push(title);
-		else if (reason) notCompared.push({ title, reason, ...outcomes });
-		else compared.push(title);
+		if (outcomes.before.every(isAbsent)) {
+			const addedReason = reasonFor(outcomes.after);
+			if (addedReason)
+				notCompared.push({ title, reason: addedReason, ...outcomes });
+			else added.push(title);
+		} else if (outcomes.after.every(isAbsent)) {
+			const removedReason = reasonFor(outcomes.before);
+			if (removedReason)
+				notCompared.push({ title, reason: removedReason, ...outcomes });
+			else removed.push(title);
+		} else {
+			const reason = reasonFor([...outcomes.before, ...outcomes.after]);
+			if (reason) notCompared.push({ title, reason, ...outcomes });
+			else compared.push(title);
+		}
 	}
 	const incompleteRuns = runs
 		.filter(({ saved }) => saved.incomplete)
@@ -112,13 +130,33 @@ function presenceIn(run: RecordedRun, title: string): Presence {
 	return "absent";
 }
 
-function reasonNotToCompare(title: string) {
-	const presences = runs.map((run) => presenceIn(run, title));
-	if (presences.includes("several tests"))
-		return "several tests share this title";
-	if (presences.some((presence) => presence !== "passed"))
-		return "needs exactly one attempt, passing and timed, in every run";
-	return undefined;
+function reasonFor(presences: Presence[]) {
+	return presences
+		.map(reasonForPresence)
+		.find((reason) => reason !== undefined);
+}
+
+function reasonForPresence(presence: Presence): string | undefined {
+	switch (presence) {
+		case "passed":
+			return undefined;
+		case "failed":
+			return "failed in at least one run";
+		case "skipped":
+			return "skipped in at least one run";
+		case "retried":
+			return "retried in at least one run";
+		case "incomplete":
+			return "interrupted in at least one run";
+		case "passed without timings":
+			return "lacks phase timings in at least one run";
+		case "absent":
+			return "missing from at least one run";
+		case "unknown":
+			return "unknown in an interrupted run";
+		case "several tests":
+			return "several tests share this title";
+	}
 }
 
 function isAbsent(presence: Presence) {
@@ -130,7 +168,7 @@ function titleOf(test: RecordedTest) {
 }
 
 // Known limit: titles omit the Vitest project, so runs of different projects can match.
-// Recording the project would remove it.
+// Recording the project with each result would remove this.
 function testsNamed(run: RecordedRun, title: string) {
 	return run.tests.filter((test) => test.title === title);
 }

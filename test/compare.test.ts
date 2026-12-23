@@ -2,14 +2,18 @@ import { basename } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
 import { createMint } from "../src/vitest.js";
 import {
+	addExtraSetupPhase,
 	compileComparison,
 	damageFirstVerification,
+	failEndedPhase,
 	interruptDuringFirstTest,
+	interruptSecondAttempt,
 	recordRepeatedRuns,
 	recordRuns,
+	relabelEndedPhase,
 	titled,
 } from "./comparison.js";
-import { recordPlaywrightRun } from "./saved-runs.js";
+import { recordPlaywrightRun, recordVitestRun } from "./saved-runs.js";
 
 // Compiles examples/compare.mts once and runs it from the command line.
 const mint = createMint(
@@ -21,12 +25,14 @@ const mint = createMint(
 vi.setConfig({ testTimeout: 15_000 });
 
 test(
-	"tests are ranked by setup saved, and each test's total shows when time only moved to another phase",
+	"tests are ranked from the largest setup saving to the largest setup regression, and each total shows when time only moved to another phase",
 	mint({
 		setup: async ({ compareScript }, { scope }) => {
 			const removedMs = 600;
 			const movedMs = 700;
+			const regressedMs = 900;
 			// Trend loses the larger share of its setup. Status loses more time, so it ranks first.
+			// History grows by the largest amount, so sorting by magnitude would put it first.
 			const trend = { title: "draws a trend", setupMs: 1000, verifyMs: 70 };
 			const status = {
 				title: "refreshes the build status",
@@ -34,8 +40,13 @@ test(
 				exerciseMs: 20,
 				verifyMs: 5,
 			};
+			const history = {
+				title: "loads the history",
+				setupMs: 300,
+				verifyMs: 5,
+			};
 			const runs = await recordRuns(scope, {
-				before: [trend, status],
+				before: [trend, status, history],
 				after: [
 					{ ...trend, setupMs: trend.setupMs - removedMs },
 					{
@@ -43,15 +54,25 @@ test(
 						setupMs: status.setupMs - movedMs,
 						exerciseMs: status.exerciseMs + movedMs,
 					},
+					{ ...history, setupMs: history.setupMs + regressedMs },
 				],
 			});
-			return { compareScript, runs, trend, status, removedMs, movedMs };
+			return {
+				compareScript,
+				runs,
+				trend,
+				status,
+				history,
+				removedMs,
+				movedMs,
+				regressedMs,
+			};
 		},
 		exercise: ({ compareScript, runs }) =>
 			compareScript("--before", runs.before, "--after", runs.after),
 		verify: (
 			{ ranking, summedWork },
-			{ trend, status, removedMs, movedMs },
+			{ trend, status, history, removedMs, movedMs, regressedMs },
 		) => {
 			expect(ranking).toMatchObject([
 				{
@@ -66,8 +87,14 @@ test(
 					exercise: { deltaMs: 0 },
 					total: { deltaMs: -removedMs },
 				},
+				{
+					title: titled(history.title),
+					setup: { deltaMs: regressedMs },
+					exercise: { deltaMs: 0 },
+					total: { deltaMs: regressedMs },
+				},
 			]);
-			expect(summedWork.deltaMs).toBe(-removedMs);
+			expect(summedWork.deltaMs).toBe(regressedMs - removedMs);
 		},
 	}),
 );
@@ -106,9 +133,10 @@ test(
 	"repeated runs show a median and range, so one slow run does not decide the result",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const typicalMs = 1750;
-			const slowMs = 2900;
-			const fastMs = 1700;
+			// Spans a digit boundary so string sorting picks 90, and min/median gaps differ per side.
+			const typicalMs = 900;
+			const slowMs = 1000;
+			const fastMs = 90;
 			const run = (setupMs: number) => [
 				{ title: "draws a trend", setupMs, verifyMs: 70 },
 			];
@@ -164,6 +192,63 @@ test(
 );
 
 test(
+	"renaming a test lists it as removed and added instead of matching part of its title",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const oldTitle = "draws a trend";
+			const newTitle = "draws a trend quickly";
+			const runs = await recordRuns(scope, {
+				before: [oldTitle],
+				after: [newTitle],
+			});
+			return { compare, runs, oldTitle, newTitle };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { oldTitle, newTitle }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.added).toEqual([titled(newTitle)]);
+			expect(workload.removed).toEqual([titled(oldTitle)]);
+			expect(workload.notCompared).toEqual([]);
+		},
+	}),
+);
+
+test(
+	"a skipped test added or removed is listed with its outcome instead of as an addition or removal",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const kept = "draws a trend";
+			const added = "exports the history";
+			const removed = "prints the board";
+			const runs = await recordRuns(scope, {
+				before: [kept, { title: removed, behavior: "is skipped" }],
+				after: [kept, { title: added, behavior: "is skipped" }],
+			});
+			return { compare, runs, added, removed };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { added, removed }) => {
+			expect(workload.added).toEqual([]);
+			expect(workload.removed).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(removed),
+					reason: "skipped in at least one run",
+					before: ["skipped"],
+					after: ["absent"],
+				},
+				{
+					title: titled(added),
+					reason: "skipped in at least one run",
+					before: ["absent"],
+					after: ["skipped"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
 	"inserting a test above another one does not stop it from being compared",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -203,7 +288,12 @@ test(
 			expect(workload.removed).toEqual([]);
 			expect(workload.added).toEqual([titled(inserted)]);
 			expect(workload.notCompared).toMatchObject([
-				{ title: titled(skipped), before: ["passed"], after: ["skipped"] },
+				{
+					title: titled(skipped),
+					reason: "skipped in at least one run",
+					before: ["passed"],
+					after: ["skipped"],
+				},
 			]);
 		},
 	}),
@@ -228,25 +318,33 @@ test(
 		verify: ({ workload, ranking }, { broken, disabled }) => {
 			expect(ranking).toEqual([]);
 			expect(workload.notCompared).toMatchObject([
-				{ title: titled(broken), before: ["passed"], after: ["failed"] },
-				{ title: titled(disabled), before: ["passed"], after: ["skipped"] },
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+				{
+					title: titled(disabled),
+					reason: "skipped in at least one run",
+					before: ["passed"],
+					after: ["skipped"],
+				},
 			]);
 		},
 	}),
 );
 
 test(
-	"a test that needed a retry or had no timings before is listed, because no clean run shows its old cost",
+	"a test that retried or lacked timings in any compared run is listed, because every run must be one timed pass",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const unreliable = "loads the build status";
 			const untimed = "links to the board";
+			// Put the retry before and the missing timings after, so either side must be clean.
 			const runs = await recordRuns(scope, {
-				before: [
-					{ title: unreliable, behavior: "passes on retry" },
-					{ title: untimed, behavior: "runs without mint" },
-				],
-				after: [unreliable, untimed],
+				before: [{ title: unreliable, behavior: "passes on retry" }, untimed],
+				after: [unreliable, { title: untimed, behavior: "runs without mint" }],
 			});
 			return { compare, runs, unreliable, untimed };
 		},
@@ -256,14 +354,15 @@ test(
 			expect(workload.notCompared).toMatchObject([
 				{
 					title: titled(unreliable),
-					reason: "needs exactly one attempt, passing and timed, in every run",
+					reason: "retried in at least one run",
 					before: ["retried"],
 					after: ["passed"],
 				},
 				{
 					title: titled(untimed),
-					before: ["passed without timings"],
-					after: ["passed"],
+					reason: "lacks phase timings in at least one run",
+					before: ["passed"],
+					after: ["passed without timings"],
 				},
 			]);
 		},
@@ -277,6 +376,8 @@ test(
 			const clean = "exports an invoice";
 			const recovers = "invoice cleanup > verifies the invoice";
 			const neverPasses = "adds a late fee";
+			// In the fixture, exports an invoice passes, invoice cleanup passes on retry,
+			// and adds a late fee never passes.
 			const run = await recordPlaywrightRun(
 				scope,
 				"failed",
@@ -293,14 +394,46 @@ test(
 				expect.arrayContaining([
 					expect.objectContaining({
 						title: titled(recovers),
+						reason: "retried in at least one run",
 						after: ["retried"],
 					}),
 					expect.objectContaining({
 						title: titled(neverPasses),
+						reason: "failed in at least one run",
 						after: ["failed"],
 					}),
 				]),
 			);
+		},
+	}),
+);
+
+test(
+	"a test that failed one attempt and was interrupted on retry is failed, not retried",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [{ title: broken, behavior: "fails every attempt" }],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			// The second attempt starts, then the recording stops before it finishes.
+			await interruptSecondAttempt(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { runs, broken }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.after) },
+			]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["failed"],
+					after: ["failed"],
+				},
+			]);
 		},
 	}),
 );
@@ -350,7 +483,7 @@ test(
 );
 
 test(
-	"tests that share a title are listed instead of compared, because nothing shows which is which",
+	"two tests that share a title in one run are listed instead of compared, because nothing shows which is which",
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const title = "renders a panel";
@@ -383,7 +516,7 @@ test(
 				before: [interrupted, neverStarted],
 				after: [interrupted, neverStarted],
 			});
-			// The run stops while the first test is checking its result.
+			// The run stops mid-verification, leaving an incomplete attempt and a diagnostic.
 			await interruptDuringFirstTest(runs.after);
 			return { compare, runs, interrupted, neverStarted };
 		},
@@ -396,38 +529,156 @@ test(
 				},
 			]);
 			expect(workload.removed).toEqual([]);
-			const outcomeAfter = (title: string, outcome: string) =>
-				expect.objectContaining({ title: titled(title), after: [outcome] });
+			const outcomeAfter = (title: string, outcome: string, reason: string) =>
+				expect.objectContaining({
+					title: titled(title),
+					reason,
+					after: [outcome],
+				});
 			expect(workload.notCompared).toEqual(
 				expect.arrayContaining([
-					outcomeAfter(interrupted, "incomplete"),
-					outcomeAfter(neverStarted, "unknown"),
+					outcomeAfter(
+						interrupted,
+						"incomplete",
+						"interrupted in at least one run",
+					),
+					outcomeAfter(
+						neverStarted,
+						"unknown",
+						"unknown in an interrupted run",
+					),
 				]),
 			);
 		},
 	}),
 );
 
+for (const scenario of [
+	{
+		name: "a phase lost from a damaged recording is not counted as taking no time",
+		damage: damageFirstVerification,
+		incomplete: true,
+	},
+	{
+		name: "a repeated phase name does not stand in for a missing verification phase",
+		damage: (directory: string) =>
+			relabelEndedPhase(directory, "verify", "setup"),
+		incomplete: false,
+	},
+	{
+		name: "a repeated phase name does not stand in for a missing teardown phase",
+		damage: (directory: string) =>
+			relabelEndedPhase(directory, "teardown", "setup"),
+		incomplete: false,
+	},
+	{
+		name: "a failed phase makes a passed attempt untimed instead of joining its totals",
+		damage: (directory: string) => failEndedPhase(directory, "verify"),
+		incomplete: false,
+	},
+	{
+		name: "an extra phase does not satisfy the requirement for exactly four phases",
+		damage: addExtraSetupPhase,
+		incomplete: false,
+	},
+] as const) {
+	test(
+		scenario.name,
+		mint({
+			setup: async ({ compare }, { scope }) => {
+				const untimed = "draws a trend";
+				const runs = await recordRuns(scope, {
+					before: [untimed],
+					after: [untimed],
+				});
+				await scenario.damage(runs.after);
+				return { compare, runs, untimed, incomplete: scenario.incomplete };
+			},
+			exercise: ({ compare, runs }) => compare(runs),
+			verify: ({ workload, ranking }, { runs, untimed, incomplete }) => {
+				expect(ranking).toEqual([]);
+				expect(workload.notCompared).toMatchObject([
+					{
+						title: titled(untimed),
+						reason: "lacks phase timings in at least one run",
+						before: ["passed"],
+						after: ["passed without timings"],
+					},
+				]);
+				if (incomplete)
+					expect(workload.incompleteRuns).toMatchObject([
+						{ runId: basename(runs.after) },
+					]);
+			},
+		}),
+	);
+}
+
 test(
-	"a phase lost from a damaged recording is not counted as taking no time",
+	"a failed runner result lists the test failed even when its timed attempt passed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const damaged = "draws a trend";
-			const runs = await recordRuns(scope, {
-				before: [damaged],
-				after: [damaged],
-			});
-			await damageFirstVerification(runs.before);
-			return { compare, runs, damaged };
+			const hooked = "verifies an invoice before closing it";
+			// The fixture's afterEach fails after the timed minted attempt has passed.
+			const run = await recordVitestRun(
+				scope,
+				"failed",
+				"test/fixtures/reporting.hook.case.ts",
+			);
+			const runs = { before: run, after: run };
+			return { compare, runs, hooked };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload, ranking }, { runs, damaged }) => {
+		verify: ({ workload, ranking }, { hooked }) => {
 			expect(ranking).toEqual([]);
 			expect(workload.notCompared).toMatchObject([
-				{ title: titled(damaged), before: ["passed without timings"] },
+				{
+					title: titled(hooked),
+					reason: "failed in at least one run",
+					before: ["failed"],
+					after: ["failed"],
+				},
 			]);
-			expect(workload.incompleteRuns).toMatchObject([
-				{ runId: basename(runs.before) },
+		},
+	}),
+);
+
+test(
+	"a test missing from only some runs on one side is listed instead of added or removed",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const always = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
+			const returning = { title: "shows a count", setupMs: 400, verifyMs: 5 };
+			const leaving = { title: "exports a file", setupMs: 300, verifyMs: 5 };
+			const runs = await recordRepeatedRuns(scope, {
+				before: [
+					[always, leaving],
+					[always, returning, leaving],
+				],
+				after: [
+					[always, returning],
+					[always, returning, leaving],
+				],
+			});
+			return { compare, runs, returning, leaving };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { returning, leaving }) => {
+			expect(workload.added).toEqual([]);
+			expect(workload.removed).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(leaving.title),
+					reason: "missing from at least one run",
+					before: ["passed", "passed"],
+					after: ["absent", "passed"],
+				},
+				{
+					title: titled(returning.title),
+					reason: "missing from at least one run",
+					before: ["absent", "passed"],
+					after: ["passed", "passed"],
+				},
 			]);
 		},
 	}),
@@ -456,6 +707,7 @@ test(
 			expect(workload.notCompared).toMatchObject([
 				{
 					title: titled(sometimes.title),
+					reason: "missing from at least one run",
 					before: ["passed", "absent"],
 					after: ["absent", "passed", "absent"],
 				},

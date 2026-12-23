@@ -1,11 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect } from "vitest";
-import type { ResourceScope } from "../src/index.js";
+import type { ResourceScope, TestmintEvent } from "../src/index.js";
 import { readManifest } from "../src/reporting.js";
 import { compileExample, setTimings, type Timing } from "./example-scripts.js";
 import type { SuiteTest } from "./fixtures/board-suite.case.js";
 import { producerEvents, recordSuite } from "./saved-runs.js";
+
+type PhaseName = "setup" | "exercise" | "verify" | "teardown";
 
 interface Summary {
 	medianMs: number;
@@ -117,12 +119,32 @@ async function onlyProducer(directory: string) {
 }
 
 /** Leave the recording as it was when its first test began verifying. */
-export async function interruptDuringFirstTest(directory: string) {
-	const { path, events, lines } = await onlyProducer(directory);
-	const verifying = events.findIndex(
-		(event) => event.kind === "phase.start" && event.phase === "verify",
+export function interruptDuringFirstTest(directory: string) {
+	return interruptAfter(directory, (events) =>
+		events.findIndex(
+			(event) => event.kind === "phase.start" && event.phase === "verify",
+		),
 	);
-	await writeFile(path, `${lines.slice(0, verifying + 1).join("\n")}\n`);
+}
+
+/** Leave the recording as it was just after its second attempt started. */
+export function interruptSecondAttempt(directory: string) {
+	return interruptAfter(directory, (events) => {
+		const attempts = events.flatMap((event, index) =>
+			event.kind === "attempt.start" ? [index] : [],
+		);
+		return attempts[1] ?? -1;
+	});
+}
+
+async function interruptAfter(
+	directory: string,
+	eventIndex: (events: TestmintEvent[]) => number,
+) {
+	const { path, events, lines } = await onlyProducer(directory);
+	const index = eventIndex(events);
+	if (index < 0) throw new Error("Expected an event to interrupt after");
+	await writeFile(path, `${lines.slice(0, index + 1).join("\n")}\n`);
 	await writeFile(resolve(directory, "events", "runner.ndjson"), "");
 	const manifest = await readManifest(directory);
 	await writeFile(
@@ -131,7 +153,7 @@ export async function interruptDuringFirstTest(directory: string) {
 	);
 }
 
-/** Make the first verification's duration unreadable. */
+/** Make the first verification's event unreadable. */
 export async function damageFirstVerification(directory: string) {
 	const { path, events, lines } = await onlyProducer(directory);
 	const verified = events.findIndex(
@@ -139,6 +161,60 @@ export async function damageFirstVerification(directory: string) {
 	);
 	lines[verified] = '{"v":';
 	await writeFile(path, `${lines.join("\n")}\n`);
+}
+
+/** Change the first ending of a phase. */
+async function rewriteEndedPhase(
+	directory: string,
+	from: PhaseName,
+	changes: { phase?: PhaseName; status?: "failed" },
+) {
+	const { path, events, lines } = await onlyProducer(directory);
+	const ended = events.findIndex(
+		(event) => event.kind === "phase.end" && event.phase === from,
+	);
+	const event = events[ended];
+	if (!event) throw new Error(`Expected ${from} to end`);
+	lines[ended] = JSON.stringify({ ...event, ...changes });
+	await writeFile(path, `${lines.join("\n")}\n`);
+}
+
+/** End a phase under another phase's name, leaving the original phase missing. */
+export function relabelEndedPhase(
+	directory: string,
+	from: PhaseName,
+	to: PhaseName,
+) {
+	return rewriteEndedPhase(directory, from, { phase: to });
+}
+
+/** Mark a phase failed while its attempt still says it passed. */
+export function failEndedPhase(directory: string, phase: PhaseName) {
+	return rewriteEndedPhase(directory, phase, { status: "failed" });
+}
+
+/** Add a 25 ms passed setup ending to an otherwise passed attempt. */
+export async function addExtraSetupPhase(directory: string) {
+	const { path, events } = await onlyProducer(directory);
+	const setupEnd = events.find(
+		(event) => event.kind === "phase.end" && event.phase === "setup",
+	);
+	const attemptEndIndex = events.findIndex(
+		(event) => event.kind === "attempt.end",
+	);
+	const attemptEnd = events[attemptEndIndex];
+	if (!setupEnd || !attemptEnd || attemptEnd.kind !== "attempt.end")
+		throw new Error("Expected setup and attempt end events");
+	const updated = [
+		...events.slice(0, attemptEndIndex),
+		{ ...setupEnd, durationMs: 25, seq: attemptEnd.seq },
+		{ ...attemptEnd, seq: attemptEnd.seq + 1 },
+		...events.slice(attemptEndIndex + 1),
+	];
+	await writeFile(
+		path,
+		`${updated.map((event) => JSON.stringify(event)).join("\n")}\n`,
+	);
 }
 
 /** Recorded titles start with the file. */
