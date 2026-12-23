@@ -55,20 +55,23 @@ export function runVitest(outputDir: string, ...args: string[]) {
 	return runVitestWith({}, outputDir, args);
 }
 
+export function runVitestWithConfig(
+	config: string,
+	outputDir: string,
+	...args: string[]
+) {
+	return runVitestWith({}, outputDir, args, config);
+}
+
 function runVitestWith(
 	env: Record<string, string>,
 	outputDir: string,
 	args: string[],
+	config = "test/fixtures/reporting.config.ts",
 ) {
 	return run(
 		process.execPath,
-		[
-			"node_modules/vitest/vitest.mjs",
-			"run",
-			...args,
-			"--config",
-			"test/fixtures/reporting.config.ts",
-		],
+		["node_modules/vitest/vitest.mjs", "run", ...args, "--config", config],
 		{ env: { ...process.env, ...env, TESTMINTS_VITEST_OUTPUT: outputDir } },
 	);
 }

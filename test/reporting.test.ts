@@ -12,10 +12,15 @@ import {
 	readManifest,
 	startManifest,
 } from "../src/reporting.js";
-import { mint } from "../src/vitest.js";
+import { mint, testmintsVitest } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
 import { captureOutcome, failureOf } from "./capture-outcome.js";
-import { recordingIn, recordVitestRun, runVitest } from "./saved-runs.js";
+import {
+	recordingIn,
+	recordVitestRun,
+	runVitest,
+	runVitestWithConfig,
+} from "./saved-runs.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
 test(
@@ -24,7 +29,8 @@ test(
 		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
 		exercise: (directory) =>
 			runVitest(directory, "test/fixtures/reporting.case.ts"),
-		verify: async (_, directory) => {
+		verify: async ({ stdout }, directory) => {
+			expect(stdout).toContain("test/fixtures/reporting.case.ts");
 			const { manifest, events, results } = await recordingIn(directory);
 			expect(manifest.status).toBe("complete");
 			expect(manifest.producerFiles).toHaveLength(1);
@@ -46,6 +52,30 @@ test(
 					testId: events[0]?.testId,
 					title: events[0]?.title,
 					status: "passed",
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"an explicit empty reporters list keeps Vitest quiet while Testmints still records the run",
+	mint({
+		setup: ({ scope }) => temporaryDirectory(scope, "quiet Vitest run"),
+		exercise: (directory) =>
+			runVitestWithConfig(
+				"test/fixtures/reporting.no-reporters.config.ts",
+				directory,
+				"test/fixtures/reporting.case.ts",
+			),
+		verify: async ({ stdout }, directory) => {
+			expect(stdout).toBe("");
+			const { manifest, results } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			expect(results).toMatchObject([
+				{
+					status: "passed",
+					title: expect.stringContaining("test/fixtures/reporting.case.ts"),
 				},
 			]);
 		},
@@ -118,7 +148,7 @@ test(
 );
 
 test(
-	"a producer write failure makes the run manifest incomplete",
+	"a direct producer write failure makes the run manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
@@ -172,6 +202,74 @@ test(
 			expect(manifest.failureFiles).toEqual([
 				`producer-${process.pid}-${threadId}.failure.json`,
 			]);
+		},
+	}),
+);
+
+test(
+	"a Vitest runner result write failure makes the run manifest incomplete",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"blocked Vitest runner",
+			);
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			const plugin = testmintsVitest({ outputDir });
+			if (typeof plugin.config !== "function")
+				throw new Error("Expected plugin config hook");
+			const config = await plugin.config.call(
+				{
+					debug: () => undefined,
+					error: (message) => {
+						throw new Error(String(message));
+					},
+					info: () => undefined,
+					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
+					warn: () => undefined,
+				},
+				{ test: {} },
+				{ mode: "test", command: "serve" },
+			);
+			const context = config?.test?.provide?.testmints;
+			const reporter = Array.isArray(config?.test?.reporters)
+				? config.test.reporters[1]
+				: undefined;
+			if (
+				!context ||
+				!reporter ||
+				typeof reporter !== "object" ||
+				Array.isArray(reporter)
+			)
+				throw new Error("Expected Testmints reporter and context");
+			await reporter.onTestRunStart?.([]);
+			await mkdir(
+				resolve(context.outputDir, context.runId, "events", "runner.ndjson"),
+				{ recursive: true },
+			);
+			return { context, reporter, reportingError };
+		},
+		exercise: async ({ reporter }) => {
+			await reporter.onTestCaseResult?.({
+				id: "test-1",
+				fullName: "downloads a report",
+				module: { relativeModuleId: "report.test.ts" },
+				result: () => ({ state: "passed", errors: undefined }),
+			} as Parameters<NonNullable<typeof reporter.onTestCaseResult>>[0]);
+			await reporter.onTestRunEnd?.([], [], "passed");
+		},
+		verify: async (_, { context, reportingError }) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
+			expect(manifest.status).toBe("incomplete");
+			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
+				"Testmints reporting could not record a Vitest outcome.",
+				expect.any(Error),
+			);
 		},
 	}),
 );
@@ -274,7 +372,13 @@ for (const scenario of [
 		stream: "runner",
 		change: (text: string) => JSON.stringify({ ...JSON.parse(text), v: 2 }),
 		section: "attempts",
-		retained: ["— passed"],
+		retained: [
+			"— passed",
+			"setup passed",
+			"exercise passed",
+			"verify passed",
+			"teardown passed",
+		],
 		warning: "Unsupported event version 2",
 	},
 ] as const) {

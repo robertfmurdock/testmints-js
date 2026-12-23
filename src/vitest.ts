@@ -176,6 +176,8 @@ class TestmintsReporter implements Reporter {
 				testId: testCase.id,
 				title: `${testCase.module.relativeModuleId} > ${testCase.fullName}`,
 				status: result.state,
+				// Known limit: a result can carry several errors, but RunnerResultEvent stores one,
+				// so errors after the first are dropped. Carrying all result errors would remove this.
 				...(result.errors?.[0] === undefined
 					? {}
 					: { error: result.errors[0] }),
@@ -193,6 +195,8 @@ class TestmintsReporter implements Reporter {
 /** Enable local Testmints NDJSON artifacts for a Node Vitest project. */
 export function testmintsVitest(options: TestmintsVitestOptions = {}): Plugin {
 	const outputDir = options.outputDir ?? ".testmints";
+	// Known limit: runId is created once per plugin instance, so watch-mode reruns reuse one
+	// directory and mix their artifacts. Creating a new runId on each run start would remove this.
 	const context: ReportingContext = {
 		outputDir,
 		runId: `run-${new Date().toISOString().replaceAll(":", "-")}-${id()}`,
@@ -211,7 +215,7 @@ export function testmintsVitest(options: TestmintsVitestOptions = {}): Plugin {
 				test: {
 					provide: { testmints: context },
 					reporters: [
-						...(reporters.length === 0 ? ["default"] : reporters),
+						...(configured === undefined ? ["default"] : reporters),
 						new TestmintsReporter(context),
 					],
 				},
