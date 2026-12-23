@@ -76,12 +76,14 @@ function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const [recorded] = [...attempts, ...results];
 	if (recorded?.status !== "passed") return recorded?.status ?? "incomplete";
 	const phases = attempts[0]?.phases ?? [];
+	const expectedPhases = ["exercise", "setup", "teardown", "verify"];
 	const timed =
-		phases.length === 4 &&
+		phases.length === expectedPhases.length &&
 		phases.every((phase) => phase.status === "passed") &&
-		["setup", "exercise", "verify", "teardown"].every((name) =>
-			phases.some((phase) => phase.phase === name),
-		);
+		phases
+			.map((phase) => phase.phase)
+			.toSorted()
+			.join() === expectedPhases.join();
 	return timed ? "passed" : "passed without timings";
 }
 

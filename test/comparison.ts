@@ -127,6 +127,26 @@ export function interruptDuringFirstTest(directory: string) {
 	);
 }
 
+/** Leave the first attempt without its phases or ending, before later attempts complete. */
+export async function interruptFirstAttempt(directory: string) {
+	const { path, events } = await onlyProducer(directory);
+	const first = events.find((event) => event.kind === "attempt.start");
+	if (!first) throw new Error("Expected an attempt to start");
+	const kept = events.filter(
+		(event) =>
+			event.attemptId !== first.attemptId || event.kind === "attempt.start",
+	);
+	await writeFile(
+		path,
+		`${kept.map((event) => JSON.stringify(event)).join("\n")}\n`,
+	);
+}
+
+/** Remove recorded runner results, leaving only the attempt outcomes. */
+export async function dropRunnerResults(directory: string) {
+	await writeFile(resolve(directory, "events", "runner.ndjson"), "");
+}
+
 /** Leave the recording as it was just after its second attempt started. */
 export function interruptSecondAttempt(directory: string) {
 	return interruptAfter(directory, (events) => {

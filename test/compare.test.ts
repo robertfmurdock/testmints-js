@@ -5,8 +5,10 @@ import {
 	addExtraSetupPhase,
 	compileComparison,
 	damageFirstVerification,
+	dropRunnerResults,
 	failEndedPhase,
 	interruptDuringFirstTest,
+	interruptFirstAttempt,
 	interruptSecondAttempt,
 	recordRepeatedRuns,
 	recordRuns,
@@ -439,6 +441,38 @@ test(
 );
 
 test(
+	"a failed later attempt is failed even when the first attempt was interrupted",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			// The first attempt never finishes; the second completes and fails.
+			await interruptFirstAttempt(runs.after);
+			// Without runner results, the attempt events alone must show the failure.
+			await dropRunnerResults(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { runs, broken }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.after) },
+			]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
 	"elapsed time is left unknown, because summed work can rise while overlapping tests finish sooner",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -571,11 +605,11 @@ for (const scenario of [
 			relabelEndedPhase(directory, "teardown", "setup"),
 		incomplete: false,
 	},
-	{
-		name: "a failed phase makes a passed attempt untimed instead of joining its totals",
-		damage: (directory: string) => failEndedPhase(directory, "verify"),
+	...(["setup", "exercise", "verify", "teardown"] as const).map((phase) => ({
+		name: `a failed ${phase} phase makes a passed attempt untimed instead of joining its totals`,
+		damage: (directory: string) => failEndedPhase(directory, phase),
 		incomplete: false,
-	},
+	})),
 	{
 		name: "an extra phase does not satisfy the requirement for exactly four phases",
 		damage: addExtraSetupPhase,
