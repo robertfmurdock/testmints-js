@@ -147,6 +147,23 @@ export async function dropRunnerResults(directory: string) {
 	await writeFile(resolve(directory, "events", "runner.ndjson"), "");
 }
 
+/** Make the first attempt look like it passed before the later failed attempt. */
+export async function passFirstAttempt(directory: string) {
+	const { path, events } = await onlyProducer(directory);
+	const first = events.find((event) => event.kind === "attempt.start");
+	if (!first) throw new Error("Expected an attempt to start");
+	const updated = events.map((event) =>
+		event.attemptId === first.attemptId &&
+		(event.kind === "phase.end" || event.kind === "attempt.end")
+			? { ...event, status: "passed" as const }
+			: event,
+	);
+	await writeFile(
+		path,
+		`${updated.map((event) => JSON.stringify(event)).join("\n")}\n`,
+	);
+}
+
 /** Leave the recording as it was just after its second attempt started. */
 export function interruptSecondAttempt(directory: string) {
 	return interruptAfter(directory, (events) => {

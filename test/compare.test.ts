@@ -10,6 +10,7 @@ import {
 	interruptDuringFirstTest,
 	interruptFirstAttempt,
 	interruptSecondAttempt,
+	passFirstAttempt,
 	recordRepeatedRuns,
 	recordRuns,
 	relabelEndedPhase,
@@ -466,6 +467,81 @@ test(
 					reason: "failed in at least one run",
 					before: ["passed"],
 					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a recording without runner results still compares its passed mint attempts",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const timed = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
+			const runs = await recordRuns(scope, {
+				before: [timed],
+				after: [timed],
+			});
+			await dropRunnerResults(runs.after);
+			return { compare, runs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ ranking, workload }) => {
+			expect(ranking).toHaveLength(1);
+			expect(workload.notCompared).toEqual([]);
+		},
+	}),
+);
+
+test(
+	"a passed attempt before a failed attempt is failed, not retried",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			await passFirstAttempt(runs.after);
+			await dropRunnerResults(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { broken }) => {
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a test skipped in one run and failed in another is listed as failed",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "exports the history";
+			const runs = await recordRepeatedRuns(scope, {
+				before: [[broken]],
+				after: [
+					[{ title: broken, behavior: "is skipped" }],
+					[{ title: broken, behavior: "fails every attempt" }],
+				],
+			});
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { broken }) => {
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["skipped", "failed"],
 				},
 			]);
 		},

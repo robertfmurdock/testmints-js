@@ -69,6 +69,7 @@ function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const anyFailed = attempts.some((a) => a.status === "failed");
 	if (results.some((r) => r.status === "failed")) return "failed";
 	if (attempts.length > 1) {
+		if (anyFailed && attempts.at(-1)?.status !== "passed") return "failed";
 		if (attempts.some((a) => a.status === "passed")) return "retried";
 		return anyFailed ? "failed" : "incomplete";
 	}
@@ -133,9 +134,20 @@ function presenceIn(run: RecordedRun, title: string): Presence {
 }
 
 function reasonFor(presences: Presence[]) {
-	return presences
-		.map(reasonForPresence)
-		.find((reason) => reason !== undefined);
+	const reasonOrder = [
+		"several tests",
+		"failed",
+		"skipped",
+		"retried",
+		"incomplete",
+		"passed without timings",
+		"absent",
+		"unknown",
+	] as const satisfies readonly Presence[];
+	for (const presence of reasonOrder) {
+		const reason = reasonForPresence(presence);
+		if (reason && presences.includes(presence)) return reason;
+	}
 }
 
 function reasonForPresence(presence: Presence): string | undefined {
