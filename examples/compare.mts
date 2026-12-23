@@ -75,8 +75,11 @@ function fullTitle(testId: string, title: string) {
 function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const attempts = saved.attempts.filter((a) => a.testId === testId);
 	const results = saved.testResults.filter((r) => r.testId === testId);
+	const neverPassed =
+		attempts.length > 0 && attempts.every((a) => a.status === "failed");
+	if (neverPassed || results.some((r) => r.status === "failed"))
+		return "failed";
 	if (attempts.length > 1) return "retried";
-	if (results.some((r) => r.status === "failed")) return "failed";
 	const [recorded] = [...attempts, ...results];
 	if (recorded?.status !== "passed") return recorded?.status ?? "incomplete";
 	const timedPhases = attempts[0]?.phases.filter((p) => p.status === "passed");

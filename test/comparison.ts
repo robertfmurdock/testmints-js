@@ -92,7 +92,7 @@ async function recordRun(scope: ResourceScope, tests: PlannedTest[]) {
 		if ("behavior" in test) return test;
 		return { title: test.title, behavior: "passes" };
 	});
-	const fails = suite.some((test) => test.behavior === "fails");
+	const fails = suite.some((test) => test.behavior === "fails every attempt");
 	const directory = await recordSuite(
 		scope,
 		fails ? "failed" : "passed",
@@ -107,22 +107,38 @@ async function recordRun(scope: ResourceScope, tests: PlannedTest[]) {
 	return directory;
 }
 
+async function onlyProducer(directory: string) {
+	const [file, ...others] = (await readManifest(directory)).producerFiles;
+	if (!file || others.length > 0) throw new Error("Expected one producer");
+	const path = resolve(directory, "events", file);
+	const events = await producerEvents(path);
+	const lines = (await readFile(path, "utf8")).trim().split("\n");
+	return { path, events, lines };
+}
+
 /** Leave the recording as it was when its first test began verifying. */
 export async function interruptDuringFirstTest(directory: string) {
-	const manifest = await readManifest(directory);
-	const [file, ...others] = manifest.producerFiles;
-	if (!file || others.length > 0) throw new Error("Expected one producer");
-	const producer = resolve(directory, "events", file);
-	const lines = (await readFile(producer, "utf8")).split("\n");
-	const verifying = (await producerEvents(producer)).findIndex(
+	const { path, events, lines } = await onlyProducer(directory);
+	const verifying = events.findIndex(
 		(event) => event.kind === "phase.start" && event.phase === "verify",
 	);
-	await writeFile(producer, `${lines.slice(0, verifying + 1).join("\n")}\n`);
+	await writeFile(path, `${lines.slice(0, verifying + 1).join("\n")}\n`);
 	await writeFile(resolve(directory, "events", "runner.ndjson"), "");
+	const manifest = await readManifest(directory);
 	await writeFile(
 		resolve(directory, "manifest.json"),
 		JSON.stringify({ ...manifest, status: "running", verdict: undefined }),
 	);
+}
+
+/** Make the first verification's duration unreadable. */
+export async function damageFirstVerification(directory: string) {
+	const { path, events, lines } = await onlyProducer(directory);
+	const verified = events.findIndex(
+		(event) => event.kind === "phase.end" && event.phase === "verify",
+	);
+	lines[verified] = '{"v":';
+	await writeFile(path, `${lines.join("\n")}\n`);
 }
 
 /** Vitest puts the file before each title. */

@@ -3,6 +3,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { createMint } from "../src/vitest.js";
 import {
 	compileComparison,
+	damageFirstVerification,
 	interruptDuringFirstTest,
 	recordRepeatedRuns,
 	recordRuns,
@@ -200,7 +201,7 @@ test(
 				],
 				after: [
 					{ title: steadied, behavior: "passes" },
-					{ title: broken, behavior: "fails" },
+					{ title: broken, behavior: "fails every attempt" },
 					{ title: disabled, behavior: "is skipped" },
 					{ title: converted, behavior: "passes" },
 				],
@@ -310,6 +311,7 @@ test(
 				before: [interrupted, neverStarted],
 				after: [interrupted, neverStarted],
 			});
+			// The run stops while the first test is checking its result.
 			await interruptDuringFirstTest(runs.after);
 			return { compare, runs, interrupted, neverStarted };
 		},
@@ -330,6 +332,31 @@ test(
 					outcomeAfter(neverStarted, "unknown"),
 				]),
 			);
+		},
+	}),
+);
+
+test(
+	"a phase lost from a damaged recording is not counted as taking no time",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const damaged = "draws a trend";
+			const runs = await recordRuns(scope, {
+				before: [damaged],
+				after: [damaged],
+			});
+			await damageFirstVerification(runs.before);
+			return { compare, runs, damaged };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { runs, damaged }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{ title: titled(damaged), before: ["passed without timings"] },
+			]);
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.before) },
+			]);
 		},
 	}),
 );

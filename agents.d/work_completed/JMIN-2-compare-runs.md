@@ -96,6 +96,11 @@ A maintainer removes a wait from setup. In a second scenario the same wait moves
   An incomplete run could be listed without its ID. Strengthened three examples and replaced the
   setup-only zero baseline with one that covers every phase. Ran all 23 faults collected so far,
   trying the reviewed ones on both sides or phases, and each was caught.
+- Third body review — a fifth reader was also asked for bugs. A test that failed every attempt was
+  labelled retried, which hid that it was broken. Reproduced it with a real recording, watched the
+  outcome example fail, and fixed the script. Two more mistakes passed every example: counting a
+  phase lost from a damaged recording as zero, and reporting incomplete runs only on the after
+  side. Added an example that catches both. The reader’s top mistake was already caught.
 - Limits: the script always reports elapsed time as unknown, so that assertion only guards
   against presenting another number as elapsed time. At about 200 lines, mostly for matching
   and classification, the script is long for an example. Comparison stays in the script.
