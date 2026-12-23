@@ -147,6 +147,45 @@ export async function dropRunnerResults(directory: string) {
 	await writeFile(resolve(directory, "events", "runner.ndjson"), "");
 }
 
+/** Mark the recorded runner result skipped while leaving its attempt events intact. */
+export async function skipRunnerResult(directory: string) {
+	const path = resolve(directory, "events", "runner.ndjson");
+	const results = (await readFile(path, "utf8"))
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	const skipped = results.map((result) => ({
+		...result,
+		status: "skipped",
+	}));
+	await writeFile(
+		path,
+		`${skipped.map((result) => JSON.stringify(result)).join("\n")}\n`,
+	);
+}
+
+/** Append the start of a later attempt for the first test, leaving it incomplete. */
+export async function startIncompleteAttempt(directory: string) {
+	const { path, events, lines } = await onlyProducer(directory);
+	const first = events.find((event) => event.kind === "attempt.start");
+	if (!first) throw new Error("Expected an attempt to start");
+	const lastSeq = Math.max(
+		...events.map((event) => ("seq" in event ? event.seq : 0)),
+	);
+	await writeFile(
+		path,
+		`${[
+			...lines,
+			JSON.stringify({
+				...first,
+				attemptId: "incomplete-attempt",
+				seq: lastSeq + 1,
+				timestamp: new Date().toISOString(),
+			}),
+		].join("\n")}\n`,
+	);
+}
+
 /** Make the first attempt look like it passed before the later failed attempt. */
 export async function passFirstAttempt(directory: string) {
 	const { path, events } = await onlyProducer(directory);

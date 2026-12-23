@@ -14,6 +14,8 @@ import {
 	recordRepeatedRuns,
 	recordRuns,
 	relabelEndedPhase,
+	skipRunnerResult,
+	startIncompleteAttempt,
 	titled,
 } from "./comparison.js";
 import { recordPlaywrightRun, recordVitestRun } from "./saved-runs.js";
@@ -28,7 +30,7 @@ const mint = createMint(
 vi.setConfig({ testTimeout: 15_000 });
 
 test(
-	"tests are ranked from the largest setup saving to the largest setup regression, and each total shows when time only moved to another phase",
+	"tests are ranked from the largest setup saving to the largest setup regression, while phase deltas show time that only moved between phases",
 	mint({
 		setup: async ({ compareScript }, { scope }) => {
 			const removedMs = 600;
@@ -141,7 +143,13 @@ test(
 			const slowMs = 1000;
 			const fastMs = 90;
 			const run = (setupMs: number) => [
-				{ title: "draws a trend", setupMs, verifyMs: 70 },
+				{
+					title: "draws a trend",
+					setupMs,
+					exerciseMs: 0,
+					verifyMs: 70,
+					teardownMs: 0,
+				},
 			];
 			const runs = await recordRepeatedRuns(scope, {
 				before: [run(typicalMs), run(slowMs), run(fastMs)],
@@ -150,7 +158,7 @@ test(
 			return { compare, runs, typicalMs, slowMs, fastMs };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ ranking }, { typicalMs, slowMs, fastMs }) => {
+		verify: ({ ranking, summedWork }, { typicalMs, slowMs, fastMs }) => {
 			expect(ranking).toMatchObject([
 				{
 					setup: {
@@ -161,6 +169,12 @@ test(
 					},
 				},
 			]);
+			// Every repeated run contributes its total, not only the first run.
+			expect(summedWork).toMatchObject({
+				before: { medianMs: 970, minMs: 160, maxMs: 1070 },
+				after: { medianMs: 520, minMs: 470, maxMs: 570 },
+				deltaMs: -450,
+			});
 		},
 	}),
 );
@@ -577,6 +591,65 @@ test(
 );
 
 test(
+	"a passed then failed attempt remains failed when a later attempt is interrupted",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const broken = "adds a late fee";
+			const runs = await recordRuns(scope, {
+				before: [broken],
+				after: [{ title: broken, behavior: "fails every attempt" }],
+			});
+			// The first attempt passed, the second failed, and a third started before the run stopped.
+			await passFirstAttempt(runs.after);
+			await startIncompleteAttempt(runs.after);
+			await dropRunnerResults(runs.after);
+			return { compare, runs, broken };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { runs, broken }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{ runId: basename(runs.after) },
+			]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(broken),
+					reason: "failed in at least one run",
+					before: ["passed"],
+					after: ["failed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a skipped runner result marks a passed attempt skipped",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const skipped = "exports a file";
+			const runs = await recordRuns(scope, {
+				before: [skipped],
+				after: [skipped],
+			});
+			await skipRunnerResult(runs.after);
+			return { compare, runs, skipped };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { skipped }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(skipped),
+					reason: "skipped in at least one run",
+					before: ["passed"],
+					after: ["skipped"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
 	"a test skipped in one run and failed in another is listed as failed",
 	mint({
 		setup: async ({ compare }, { scope }) => {
@@ -667,6 +740,34 @@ test(
 			expect(ranking).toEqual([]);
 			expect(workload.notCompared).toMatchObject([
 				{ title: titled(title), reason: "several tests share this title" },
+			]);
+		},
+	}),
+);
+
+test(
+	"a duplicate title is reported ahead of a failure elsewhere",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const title = "renders a panel";
+			const quick = { title, setupMs: 10, verifyMs: 5 };
+			const slow = { title, setupMs: 500, verifyMs: 5 };
+			const runs = await recordRuns(scope, {
+				before: [slow, quick],
+				after: [{ title, behavior: "fails every attempt" }],
+			});
+			return { compare, runs, title };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { title }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(title),
+					reason: "several tests share this title",
+					before: ["several tests"],
+					after: ["failed"],
+				},
 			]);
 		},
 	}),
@@ -855,18 +956,26 @@ test(
 	mint({
 		setup: async ({ compare }, { scope }) => {
 			const always = "draws a trend";
+			const gone = "prints the board";
+			const fresh = "loads the history";
 			const leaving = "exports a file";
 			const entering = "shows a count";
 			const runs = await recordRepeatedRuns(scope, {
-				before: [[always], [always, leaving]],
-				after: [[always, entering], [always]],
+				before: [
+					[always, gone],
+					[always, leaving, gone],
+				],
+				after: [
+					[always, entering, fresh],
+					[always, fresh],
+				],
 			});
-			return { compare, runs, leaving, entering };
+			return { compare, runs, gone, fresh, leaving, entering };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: ({ workload }, { leaving, entering }) => {
-			expect(workload.added).toEqual([]);
-			expect(workload.removed).toEqual([]);
+		verify: ({ workload }, { gone, fresh, leaving, entering }) => {
+			expect(workload.added).toEqual([titled(fresh)]);
+			expect(workload.removed).toEqual([titled(gone)]);
 			expect(workload.notCompared).toMatchObject([
 				{
 					title: titled(leaving),

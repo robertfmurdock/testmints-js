@@ -68,6 +68,7 @@ function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const results = saved.testResults.filter((r) => r.testId === testId);
 	const anyFailed = attempts.some((a) => a.status === "failed");
 	if (results.some((r) => r.status === "failed")) return "failed";
+	if (results.some((r) => r.status === "skipped")) return "skipped";
 	if (attempts.length > 1) {
 		if (anyFailed && attempts.at(-1)?.status !== "passed") return "failed";
 		if (attempts.some((a) => a.status === "passed")) return "retried";
@@ -189,6 +190,9 @@ function testsNamed(run: RecordedRun, title: string) {
 
 // Measure the tests that can be compared.
 
+// Known limit: phase and total summaries take medians independently across repeated runs,
+// so displayed phase medians need not add up to the reported total median. Deriving one from
+// the other or showing per-run phase sums would remove this.
 function comparePhases(title: string) {
 	const changeIn = (measure: Phase["phase"] | "total") => {
 		const samples = (side: RecordedRun[]) =>
