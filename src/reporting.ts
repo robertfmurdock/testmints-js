@@ -92,19 +92,14 @@ export class NdjsonEventSink implements EventSink {
 			return;
 		pendingProducerFailures.add(failureFile);
 		console.error("Testmints reporting could not write a phase event.", error);
-		const detail = runnerError(error);
+		const detail = JSON.stringify(runnerError(error));
 		let persisted = false;
 		try {
-			try {
-				await writeFile(failureFile, JSON.stringify(detail), "utf8");
-				persisted = true;
-			} catch {
+			// Save the marker with the events and at the run root so neither is lost when the
+			// events directory is removed.
+			for (const path of [failureFile, fallbackFailureFile(this.context)]) {
 				try {
-					await writeFile(
-						fallbackFailureFile(this.context),
-						JSON.stringify(detail),
-						"utf8",
-					);
+					await writeFile(path, detail, "utf8");
 					persisted = true;
 				} catch {
 					// Known limit: when no location is writable, such as a full disk or read-only run
