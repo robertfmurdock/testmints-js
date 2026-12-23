@@ -109,7 +109,7 @@ A maintainer removes a wait from setup. In a second scenario the same wait moves
   defensible and nobody is known to rely on the difference, so no example fixes that choice.
 - Made the title limit visible. A skipped test with another inserted above it is now reported as
   `cannot match file` instead of removed and added. The example fails on the earlier script and
-  leaves that wording out of its assertions, so [JMIN-11](../work/JMIN-11-vitest-result-file.md)
+  leaves that wording out of its assertions, so [JMIN-11](JMIN-11-vitest-result-file.md)
   can remove the limit without breaking it. Four faults in the new code were caught.
 - Limits: the script always reports elapsed time as unknown, so that assertion only guards
   against presenting another number as elapsed time. At about 200 lines, mostly for matching

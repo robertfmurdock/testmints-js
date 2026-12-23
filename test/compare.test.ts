@@ -202,9 +202,9 @@ test(
 		verify: ({ workload }, { skipped, inserted }) => {
 			expect(workload.removed).toEqual([]);
 			expect(workload.added).toEqual([titled(inserted)]);
-			expect(workload.notCompared).toContainEqual(
-				expect.objectContaining({ title: titled(skipped) }),
-			);
+			expect(workload.notCompared).toMatchObject([
+				{ title: titled(skipped), before: ["passed"], after: ["skipped"] },
+			]);
 		},
 	}),
 );

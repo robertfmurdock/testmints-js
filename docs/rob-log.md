@@ -108,4 +108,4 @@ responsible, then the README.
 
 The comparison script now reports `cannot match file` where it used to claim a removal and an
 addition. See [known limits](project-philosophy.md#show-known-limits-where-they-matter).
-[JMIN-11](../agents.d/work/JMIN-11-vitest-result-file.md) would remove that limit.
+[JMIN-11](../agents.d/work_completed/JMIN-11-vitest-result-file.md) would remove that limit.

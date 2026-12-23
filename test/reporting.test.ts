@@ -1,8 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
 import { expect, test, vi } from "vitest";
 
+import type { ResourceScope } from "../src/index.js";
 import {
 	completeManifest,
 	NdjsonEventSink,
@@ -38,8 +41,63 @@ test(
 				{ kind: "attempt.end", status: "passed" },
 			]);
 			expect(results).toMatchObject([
-				{ kind: "runner.result", testId: events[0]?.testId, status: "passed" },
+				{
+					kind: "runner.result",
+					testId: events[0]?.testId,
+					title: events[0]?.title,
+					status: "passed",
+				},
 			]);
+		},
+	}),
+);
+
+test(
+	"Vitest gives nested and skipped tests the same file-qualified title across files",
+	mint({
+		setup: ({ scope }) =>
+			writeNestedSuite(scope, {
+				files: ["alpha.case.ts", "beta.case.ts"],
+				suites: ["board", "history"],
+				passing: "shared title",
+				skipped: "skipped nested",
+			}),
+		exercise: async ({ root, outputDir, config }) => {
+			await promisify(execFile)(
+				process.execPath,
+				["node_modules/vitest/vitest.mjs", "run", "--config", config],
+				{ cwd: root },
+			);
+			return recordingIn(outputDir);
+		},
+		verify: ({ events, results }, { files, suites, passing, skipped }) => {
+			const attempts = events.filter((event) => event.kind === "attempt.start");
+			const prefix = (file: string) => [file, ...suites].join(" > ");
+			const expectedPassing = files.map(
+				(file) => `${prefix(file)} > ${passing}`,
+			);
+			const expectedSkipped = files.map(
+				(file) => `${prefix(file)} > ${skipped}`,
+			);
+
+			expect(attempts.map((attempt) => attempt.title).sort()).toEqual(
+				expectedPassing.sort(),
+			);
+			for (const attempt of attempts) {
+				expect(results).toContainEqual(
+					expect.objectContaining({
+						testId: attempt.testId,
+						title: attempt.title,
+						status: "passed",
+					}),
+				);
+			}
+			expect(
+				results
+					.filter((result) => result.status === "skipped")
+					.map((result) => result.title)
+					.sort(),
+			).toEqual(expectedSkipped.sort());
 		},
 	}),
 );
@@ -249,4 +307,51 @@ for (const scenario of [
 			},
 		}),
 	);
+}
+
+async function writeNestedSuite(
+	scope: ResourceScope,
+	spec: {
+		files: string[];
+		suites: string[];
+		passing: string;
+		skipped: string;
+	},
+) {
+	const root = await temporaryDirectory(scope, "nested Vitest suite");
+	const outputDir = resolve(root, "runs");
+	const config = resolve(root, "vitest.config.ts");
+	const pluginPath = JSON.stringify(resolve("src/vitest.ts"));
+	await writeFile(resolve(root, "package.json"), '{"type":"module"}\n');
+	await symlink(
+		resolve("node_modules"),
+		resolve(root, "node_modules"),
+		"junction",
+	);
+	await writeFile(
+		config,
+		`import { defineConfig } from "vitest/config";
+import { testmintsVitest } from ${pluginPath};
+export default defineConfig({
+	test: { include: ["*.case.ts"] },
+	plugins: [testmintsVitest({ outputDir: ${JSON.stringify(outputDir)} })],
+});
+`,
+	);
+	const body = `test(${JSON.stringify(spec.passing)}, mint({ setup: () => 1, exercise: (n) => n, verify: (n) => expect(n).toBe(1) }));
+test.skip(${JSON.stringify(spec.skipped)}, () => {});`;
+	const wrapped = spec.suites.reduceRight(
+		(inner, name) => `describe(${JSON.stringify(name)}, () => {\n${inner}\n});`,
+		body,
+	);
+	for (const file of spec.files) {
+		await writeFile(
+			resolve(root, file),
+			`import { describe, expect, test } from "vitest";
+import { mint } from ${pluginPath};
+${wrapped}
+`,
+		);
+	}
+	return { root, outputDir, config, ...spec };
 }

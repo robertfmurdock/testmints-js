@@ -174,7 +174,7 @@ class TestmintsReporter implements Reporter {
 		try {
 			await appendRunnerResult(this.context, {
 				testId: testCase.id,
-				title: testCase.fullName,
+				title: `${testCase.module.relativeModuleId} > ${testCase.fullName}`,
 				status: result.state,
 				...(result.errors?.[0] === undefined
 					? {}

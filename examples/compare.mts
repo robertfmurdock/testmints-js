@@ -6,8 +6,7 @@ import {
 } from "@continuous-excellence/testmints-js/node";
 
 type Outcome = RunAttempt["status"] | "retried" | "passed without timings";
-type Presence =
-	Outcome | "absent" | "unknown" | "several tests" | "cannot match file";
+type Presence = Outcome | "absent" | "unknown" | "several tests";
 type Phase = RunAttempt["phases"][number];
 
 interface RecordedTest {
@@ -32,7 +31,6 @@ if (!values.before || !values.after)
 
 const savedBefore = await Promise.all(values.before.map(readRun));
 const savedAfter = await Promise.all(values.after.map(readRun));
-const allAttempts = [...savedBefore, ...savedAfter].flatMap((r) => r.attempts);
 const before = savedBefore.map(recordedRun);
 const after = savedAfter.map(recordedRun);
 const runs = [...before, ...after];
@@ -56,23 +54,13 @@ console.log(JSON.stringify(report, null, 2));
 function recordedRun(saved: SavedRun): RecordedRun {
 	const titles = new Map<string, string>();
 	for (const { testId, title } of [...saved.attempts, ...saved.testResults])
-		if (!titles.has(testId)) titles.set(testId, fullTitle(testId, title));
+		if (!titles.has(testId)) titles.set(testId, title);
 	const tests = Array.from(titles, ([testId, title]) => ({
 		title,
 		outcome: outcomeOf(saved, testId),
 		phases: saved.attempts.find((a) => a.testId === testId)?.phases ?? [],
 	}));
 	return { saved, tests };
-}
-
-// Known limit: Vitest runner results omit the file. An attempt with the same ID can supply it,
-// unless a test was inserted above and changed the ID. Recording the file on runner results
-// would remove both this lookup and the "cannot match file" outcome.
-function fullTitle(testId: string, title: string) {
-	const attempt = allAttempts.find(
-		(a) => a.testId === testId && a.title.endsWith(` > ${title}`),
-	);
-	return attempt?.title ?? title;
 }
 
 function outcomeOf(saved: SavedRun, testId: string): Outcome {
@@ -121,13 +109,7 @@ function presenceIn(run: RecordedRun, title: string): Presence {
 	if (others.length > 0) return "several tests";
 	if (test) return test.outcome;
 	if (run.saved.incomplete) return "unknown";
-	return run.tests.some((other) => mayDifferOnlyByFile(other.title, title))
-		? "cannot match file"
-		: "absent";
-}
-
-function mayDifferOnlyByFile(one: string, other: string) {
-	return one.endsWith(` > ${other}`) || other.endsWith(` > ${one}`);
+	return "absent";
 }
 
 function reasonNotToCompare(title: string) {
