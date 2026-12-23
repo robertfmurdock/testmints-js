@@ -60,3 +60,10 @@ test("exports an invoice", () =>
 		exercise: (invoice) => JSON.stringify(invoice),
 		verify: (json, invoice) => expect(JSON.parse(json)).toEqual(invoice),
 	}));
+
+test("adds a late fee", () =>
+	mint({
+		setup: () => 1200,
+		exercise: (cents) => cents,
+		verify: (total) => expect(total).toBe(1250),
+	}));

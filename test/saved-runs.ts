@@ -100,31 +100,43 @@ async function recordVitestWith(
 	args: string[],
 ) {
 	const runs = await temporaryDirectory(scope, "Vitest recordings");
-	try {
-		await runVitestWith(env, runs, args);
-	} catch (error) {
-		if (
-			expected === "failed" &&
-			error instanceof Error &&
-			"code" in error &&
-			error.code === 1
-		)
-			return onlyRun(runs);
-		throw error;
-	}
-	if (expected === "failed")
-		throw new Error(`Expected ${args.join(" ")} to fail`);
+	await expectExit(expected, runVitestWith(env, runs, args));
 	return onlyRun(runs);
 }
 
-export async function playwrightRetry(
+async function expectExit(
+	expected: "passed" | "failed",
+	running: Promise<unknown>,
+) {
+	try {
+		await running;
+	} catch (error) {
+		const failed =
+			error instanceof Error && "code" in error && error.code === 1;
+		if (expected === "failed" && failed) return;
+		throw error;
+	}
+	if (expected === "failed") throw new Error("Expected the run to fail");
+}
+
+export function playwrightRetry(
 	scope: ResourceScope,
+	title: string,
+	repeats = 1,
+) {
+	return recordPlaywrightRun(scope, "passed", title, repeats);
+}
+
+/** Record matching tests, giving each a second attempt if it fails. */
+export async function recordPlaywrightRun(
+	scope: ResourceScope,
+	expected: "passed" | "failed",
 	title: string,
 	repeats = 1,
 ) {
 	const directory = await temporaryDirectory(scope, "Playwright recordings");
 	const runs = resolve(directory, "runs");
-	await run(
+	const running = run(
 		process.execPath,
 		[
 			"node_modules/@playwright/test/cli.js",
@@ -140,5 +152,6 @@ export async function playwrightRetry(
 		],
 		{ env: { ...process.env, TESTMINTS_STOPPED_OUTPUT: runs } },
 	);
+	await expectExit(expected, running);
 	return onlyRun(runs);
 }

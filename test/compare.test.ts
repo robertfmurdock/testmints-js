@@ -9,6 +9,7 @@ import {
 	recordRuns,
 	titled,
 } from "./comparison.js";
+import { recordPlaywrightRun } from "./saved-runs.js";
 
 // Compiles examples/compare.mts once and runs it from the command line.
 const mint = createMint(
@@ -209,50 +210,97 @@ test(
 );
 
 test(
-	"a test that was retried, failed, skipped or run without mint, before or after, is listed instead of ranked",
+	"a test that now fails or is skipped is listed instead of ranked as a saving",
 	mint({
 		setup: async ({ compare }, { scope }) => {
-			const steadied = "loads the build status";
 			const broken = "names the build owner";
 			const disabled = "exports the history";
-			const converted = "links to the board";
 			const runs = await recordRuns(scope, {
-				before: [
-					{ title: steadied, behavior: "passes on retry" },
-					{ title: broken, behavior: "passes" },
-					{ title: disabled, behavior: "passes" },
-					{ title: converted, behavior: "runs without mint" },
-				],
+				before: [broken, disabled],
 				after: [
-					{ title: steadied, behavior: "passes" },
 					{ title: broken, behavior: "fails every attempt" },
 					{ title: disabled, behavior: "is skipped" },
-					{ title: converted, behavior: "passes" },
 				],
 			});
-			return { compare, runs, steadied, broken, disabled, converted };
+			return { compare, runs, broken, disabled };
 		},
 		exercise: ({ compare, runs }) => compare(runs),
-		verify: (
-			{ workload, ranking },
-			{ steadied, broken, disabled, converted },
-		) => {
-			const listed = (title: string, before: string, after: string) => ({
-				title: titled(title),
-				reason: "needs exactly one attempt, passing and timed, in every run",
-				before: [before],
-				after: [after],
-			});
+		verify: ({ workload, ranking }, { broken, disabled }) => {
 			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{ title: titled(broken), before: ["passed"], after: ["failed"] },
+				{ title: titled(disabled), before: ["passed"], after: ["skipped"] },
+			]);
+		},
+	}),
+);
+
+test(
+	"a test that needed a retry or had no timings before is listed, because no clean run shows its old cost",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const unreliable = "loads the build status";
+			const untimed = "links to the board";
+			const runs = await recordRuns(scope, {
+				before: [
+					{ title: unreliable, behavior: "passes on retry" },
+					{ title: untimed, behavior: "runs without mint" },
+				],
+				after: [unreliable, untimed],
+			});
+			return { compare, runs, unreliable, untimed };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { unreliable, untimed }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(unreliable),
+					reason: "needs exactly one attempt, passing and timed, in every run",
+					before: ["retried"],
+					after: ["passed"],
+				},
+				{
+					title: titled(untimed),
+					before: ["passed without timings"],
+					after: ["passed"],
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"a Playwright test that never passes is failed, while one that recovers is retried",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const clean = "exports an invoice";
+			const recovers = "invoice cleanup > verifies the invoice";
+			const neverPasses = "adds a late fee";
+			const run = await recordPlaywrightRun(
+				scope,
+				"failed",
+				"exports an invoice|invoice cleanup|adds a late fee",
+			);
+			// The outcomes are the subject, so one run can stand on both sides.
+			const runs = { before: run, after: run };
+			return { compare, runs, clean, recovers, neverPasses };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { clean, recovers, neverPasses }) => {
+			expect(ranking).toMatchObject([{ title: titled(clean) }]);
 			expect(workload.notCompared).toEqual(
 				expect.arrayContaining([
-					listed(steadied, "retried", "passed"),
-					listed(broken, "passed", "failed"),
-					listed(disabled, "passed", "skipped"),
-					listed(converted, "passed without timings", "passed"),
+					expect.objectContaining({
+						title: titled(recovers),
+						after: ["retried"],
+					}),
+					expect.objectContaining({
+						title: titled(neverPasses),
+						after: ["failed"],
+					}),
 				]),
 			);
-			expect(workload.notCompared).toHaveLength(4);
 		},
 	}),
 );

@@ -141,7 +141,7 @@ export async function damageFirstVerification(directory: string) {
 	await writeFile(path, `${lines.join("\n")}\n`);
 }
 
-/** Vitest puts the file before each title. */
+/** Recorded titles start with the file. */
 export function titled(title: string) {
-	return expect.stringMatching(new RegExp(`\\.case\\.ts > ${title}$`));
+	return expect.stringMatching(new RegExp(`\\.ts > ${title}$`));
 }
