@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
@@ -258,6 +258,81 @@ test(
 			expect(manifest.producerFiles).toEqual([
 				`producer-${process.pid}-${threadId}.ndjson`,
 			]);
+			expect(manifest.failureFiles).toEqual([
+				`producer-${process.pid}-${threadId}.failure.json`,
+			]);
+		},
+	}),
+);
+
+test(
+	"a run with no producer or runner events completes with empty artifacts",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(scope, "empty Vitest run");
+			const context = { outputDir, runId: "run-empty" };
+			await startManifest(context);
+			await completeManifest(context, "complete", "passed");
+			return {
+				manifest: await readManifest(resolve(outputDir, context.runId)),
+			};
+		},
+		exercise: ({ manifest }) => manifest,
+		verify: (manifest) => {
+			expect(manifest).toMatchObject({
+				status: "complete",
+				verdict: "passed",
+				producerFiles: [],
+				failureFiles: [],
+			});
+		},
+	}),
+);
+
+test(
+	"a producer failure still reaches the manifest when the events directory is read-only",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"read-only events directory",
+			);
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			const context = { outputDir, runId: "run-read-only" };
+			await startManifest(context);
+			const events = resolve(context.outputDir, context.runId, "events");
+			await chmod(events, 0o555);
+			scope.defer("restore events directory", () => chmod(events, 0o755));
+			const sink = new NdjsonEventSink(context);
+			return { context, sink };
+		},
+		exercise: async ({ context, sink }) => {
+			const outcome = await captureOutcome(() =>
+				sink.emit({
+					v: 1,
+					kind: "attempt.start",
+					runId: context.runId,
+					producerId: "test-producer",
+					attemptId: "test-attempt",
+					testId: "test-id",
+					title: "test title",
+					seq: 0,
+					timestamp: new Date().toISOString(),
+				}),
+			);
+			await completeManifest(context, "complete");
+			return {
+				error: failureOf(outcome),
+				manifest: await readManifest(resolve(context.outputDir, context.runId)),
+			};
+		},
+		verify: ({ error, manifest }) => {
+			expect(error).toBeDefined();
+			expect(manifest.status).toBe("incomplete");
+			expect(manifest.producerFiles).toEqual([]);
 			expect(manifest.failureFiles).toEqual([
 				`producer-${process.pid}-${threadId}.failure.json`,
 			]);

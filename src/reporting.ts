@@ -1,4 +1,10 @@
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+	appendFile,
+	mkdir,
+	readdir,
+	readFile,
+	writeFile,
+} from "node:fs/promises";
 import { resolve } from "node:path";
 import { threadId } from "node:worker_threads";
 
@@ -39,13 +45,16 @@ function producerFile(context: ReportingContext): string {
 	);
 }
 
+function failureFileName(): string {
+	return `producer-${process.pid}-${threadId}.failure.json`;
+}
+
 function producerFailureFile(context: ReportingContext): string {
-	return resolve(
-		context.outputDir,
-		context.runId,
-		"events",
-		`producer-${process.pid}-${threadId}.failure.json`,
-	);
+	return resolve(context.outputDir, context.runId, "events", failureFileName());
+}
+
+function fallbackFailureFile(context: ReportingContext): string {
+	return resolve(context.outputDir, context.runId, failureFileName());
 }
 
 /** A Node-only, append-only sink; each Vitest worker owns its output file. */
@@ -82,7 +91,16 @@ export class NdjsonEventSink implements EventSink {
 				"utf8",
 			);
 		} catch {
-			// The original I/O failure is reported below even when its marker cannot persist.
+			try {
+				await writeFile(
+					fallbackFailureFile(this.context),
+					JSON.stringify(detail),
+					"utf8",
+				);
+			} catch {
+				// Known limit: when no location is writable, such as a full disk or read-only run
+				// directory, the failure marker cannot persist and the manifest may stay complete.
+			}
 		}
 		console.error("Testmints reporting could not write a phase event.", error);
 	}
@@ -90,7 +108,7 @@ export class NdjsonEventSink implements EventSink {
 
 export async function startManifest(context: ReportingContext): Promise<void> {
 	const directory = resolve(context.outputDir, context.runId);
-	await mkdir(directory, { recursive: true });
+	await mkdir(resolve(directory, "events"), { recursive: true });
 	await writeFile(
 		resolve(directory, "manifest.json"),
 		JSON.stringify({
@@ -114,7 +132,6 @@ export async function completeManifest(
 	let producerFiles: string[] = [];
 	let failureFiles: string[] = [];
 	try {
-		const { readdir } = await import("node:fs/promises");
 		const files = await readdir(events);
 		producerFiles = files.filter(
 			(file) => file.startsWith("producer-") && file.endsWith(".ndjson"),
@@ -122,6 +139,10 @@ export async function completeManifest(
 		failureFiles = files.filter(
 			(file) => file.startsWith("producer-") && file.endsWith(".failure.json"),
 		);
+		const fallbackFiles = (await readdir(directory)).filter(
+			(file) => file.startsWith("producer-") && file.endsWith(".failure.json"),
+		);
+		failureFiles = [...new Set([...failureFiles, ...fallbackFiles])];
 		if (failureFiles.length > 0) status = "incomplete";
 	} catch {
 		status = "incomplete";
