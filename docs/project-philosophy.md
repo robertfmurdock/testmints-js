@@ -89,33 +89,13 @@ Report what a reader could check instead.
 
 - Name the weakest example, what a newcomer would misunderstand, and what would fix it. Fix it, or
   explain why it stays.
-- For a new or reworked suite, [ask a fresh reader](#ask-a-fresh-reader). Treat each wrong guess as
-  a gap.
+- For a new or reworked suite, [ask a fresh reader](fresh-reader.md) what the names and bodies taught
+  it, and which mistakes would still pass. Reproduce what it reports, then fix what holds up.
 - Judge the suite against the questions in this document. Tests already in the repository may fall
   short of the bar. Being checked in doesn’t make one a 9, and matching its neighbors doesn’t
   either.
 
 If someone asks for a score, lead with the gaps. Finding none usually means looking again.
-
-### Ask a fresh reader
-
-A small subagent is cheap and hasn’t absorbed your reasons. Tell it nothing about your assessment.
-Ask for specific problems instead of a score or praise.
-
-1. **Check the names.** Give it only the test names, in order, with a sentence of background. Tell it
-   not to open any files. Ask what the feature does, which rule each name describes, whether it is
-   sure or guessing, and which words could mean two things.
-2. **Check that the bodies match.** Give the same reader the test file. Ask where a body shows a
-   different rule from its name, and where the expected result doesn’t follow from the setup. Have it
-   say when it needed a helper to understand a test, which test explains the least, and whether any
-   test preserves a limitation or an accident.
-3. **Look for mistakes that would still pass.** Now show it the implementation. Ask for a few
-   plausible one-line mistakes that every test would miss, with the exact change and what a user
-   would see. Try each as a temporary fault. Strengthen an existing example before adding another.
-4. **Decide what to change.** Compare its answers with what the tests really promise. The reader can
-   be wrong, so weigh each suggestion and say which ones you declined.
-5. **Check again with someone new.** The first reader already knows the answers. Repeat the first step
-   after changing names and the others after changing bodies.
 
 ## Make tests easy to read and hard to accidentally bypass
 

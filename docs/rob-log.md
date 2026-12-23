@@ -78,4 +78,14 @@ correctly from the revised names.
 
 > include the suggestion abiut how tonuse an agent to check test names and check that test bodies align with the names, etc
 
-See [ask a fresh reader](project-philosophy.md#ask-a-fresh-reader).
+After several rounds, RoB asked about the quality of what came back.
+
+> are you finding the agents are giving you feedback on things youre not asking for or interested in?
+
+Readers kept questioning settled decisions, loose words and exact message text, partly because the
+prompts invited it.
+
+> may need to few shot em
+
+See [ask a fresh reader](fresh-reader.md), which has a prompt with sample answers. Whether the
+samples cut the noise without narrowing what readers look for remains open.
