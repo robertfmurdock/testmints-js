@@ -3,8 +3,10 @@
 Someone who knows why a test exists can’t easily see what it fails to say. A small subagent that
 hasn’t seen the work can. Use one for a new or reworked suite.
 
-1. Fill in the prompt below and give it to a new subagent. List the test names in order. State
-   deliberate decisions as facts, and keep your opinion of the tests out of it.
+1. Fill in the prompt below and give it to a new subagent. List the test names in order. Put
+   [known limits in the code](project-philosophy.md#show-known-limits-where-they-matter), where the
+   reader will find them. State only the deliberate decisions the code can’t express, as facts, and
+   keep your opinion of the tests out of it.
 2. Reproduce what it reports. Try each surviving mistake as a temporary fault and each bug with real
    input. Readers get details wrong.
 3. Fix what holds up. Strengthen an existing example before adding another. Say what you declined.
@@ -28,7 +30,8 @@ Deliberate decisions, not up for review: <facts, or “none listed”>
 1. Names only. Before opening a file, write the rule you think each name describes.
    <test names, in order>
 2. Read <test file>. Open <helper file> only if you are stuck, and say which test needed it.
-3. Read <implementation file>. Open nothing else.
+3. Read <implementation file>. Open nothing else. Don’t repeat a “Known limit:” comment as a finding.
+   Do report a limit that is worse than described or has a simple fix.
 
 Report at most three items under each heading, most harmful first. “None” is a good answer.
 

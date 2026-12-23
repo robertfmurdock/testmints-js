@@ -87,5 +87,25 @@ prompts invited it.
 
 > may need to few shot em
 
-See [ask a fresh reader](fresh-reader.md), which has a prompt with sample answers. Whether the
-samples cut the noise without narrowing what readers look for remains open.
+See [ask a fresh reader](fresh-reader.md), which has a prompt with sample answers. The first reader
+to use it returned three items. All were accurate, and none questioned a settled decision or
+wording. That is one trial, and the prompt also listed deliberate decisions for the first time.
+Whether the samples narrow what readers look for remains open.
+
+## 2026-12-23 — Where known limits belong
+
+A reader using the sample answers reported a misleading result that was already recorded in the
+work card.
+
+> i dont mind the design feedback like misleading result, but it makes me think we might want to document known limitations or quirks so they can focus on stuff we havent already considered. obvs the best documentation should be in the code itself somehow. thoughts?
+
+Claude suggested removing the limit, then making the output admit it, then a comment on the line
+responsible, then the README.
+
+> yeah i think thise rules make sense, with an asterix for factoring the comment into functional code being allowed as long as semantics work
+
+> *allowed and sometimes oreferred to the comment lol
+
+The comparison script now reports `cannot match file` where it used to claim a removal and an
+addition. See [known limits](project-philosophy.md#show-known-limits-where-they-matter).
+[JMIN-11](../agents.d/work/JMIN-11-vitest-result-file.md) would remove that limit.

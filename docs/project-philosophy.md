@@ -40,7 +40,7 @@ numbers tests by position. Better IDs in Vitest would have broken it. The matchi
 problem. The example now shows that inserting a test leaves the others comparable.
 
 When a test can only describe a limitation, question the design first. If the limitation stays,
-write it in the documentation or the work card. A deliberate refusal is different. Reporting an
+[show it where it matters](#show-known-limits-where-they-matter). A deliberate refusal is different. Reporting an
 elapsed time as unknown protects readers from a number we can’t support.
 
 ### Shape each scenario
@@ -133,6 +133,23 @@ completion of unrelated asynchronous work. Keep actions outside retrying asserti
 Make narrow guarantees and prove them. Awaiting a phase cannot discover arbitrary detached promises
 or forcibly stop ignored work; do not imply otherwise. A public capability should have a concrete,
 desirable executable example before it earns its place.
+
+## Show known limits where they matter
+
+A limit is easiest to respect when the code states it. Take the first option that works.
+
+1. Remove the limit if that is cheap.
+2. Make the code and its output admit it. A result such as `"unknown"` or `"cannot match file"`
+   tells users and maintainers the same thing. A well-named function, type or outcome is better than
+   a comment when the name fits what the code does.
+3. Comment on the line responsible, starting with `Known limit:`. Say what goes wrong, when, and what
+   would remove it.
+4. Tell users in the README when they have to act on it.
+
+Don’t keep a separate list, because it will drift from the code. Test the honest behavior users need
+and leave the limit itself out of the assertions, so that removing it doesn’t break the test.
+
+Writing a limit down doesn’t settle it. Give one its own card when it is worth fixing.
 
 ## TypeScript should prevent ordinary mistakes
 
