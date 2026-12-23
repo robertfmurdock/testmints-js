@@ -96,7 +96,7 @@ test(
 );
 
 test(
-	"each configured reporter runs once alongside Testmints",
+	"configured reporters replace the default and each runs once alongside Testmints",
 	mint({
 		setup: ({ scope }) => temporaryDirectory(scope, "configured reporters run"),
 		exercise: (directory) =>
@@ -105,10 +105,11 @@ test(
 				directory,
 				"test/fixtures/reporting.case.ts",
 			),
-		verify: async ({ stdout }, directory) => {
-			expect(stdout.match(/configured reporter ran/g) ?? []).toEqual([
-				"configured reporter ran",
-			]);
+		verify: async ({ stdout, stderr }, directory) => {
+			expect(stdout).toBe(
+				"first configured reporter ran\nsecond configured reporter ran\n",
+			);
+			expect(stderr).toBe("");
 			const { manifest, results } = await recordingIn(directory);
 			expect(manifest.status).toBe("complete");
 			expect(results).toMatchObject([
@@ -424,6 +425,31 @@ test(
 	}),
 );
 
+test(
+	"an unreadable run directory makes a completed manifest incomplete",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(scope, "unreadable run root");
+			const context = { outputDir, runId: "run-unreadable-root" };
+			await startManifest(context);
+			const runDirectory = resolve(outputDir, context.runId);
+			await chmod(runDirectory, 0o311);
+			scope.defer("restore run directory", () => chmod(runDirectory, 0o755));
+			await completeManifest(context, "complete", "passed");
+			return await readManifest(runDirectory);
+		},
+		exercise: (manifest) => manifest,
+		verify: (manifest) => {
+			expect(manifest).toMatchObject({
+				status: "incomplete",
+				verdict: "passed",
+				producerFiles: [],
+				failureFiles: [],
+			});
+		},
+	}),
+);
+
 for (const scenario of [
 	{
 		name: "a producer failure still reaches the manifest when the events directory is read-only",
@@ -491,7 +517,7 @@ for (const scenario of [
 }
 
 test(
-	"runner results keep error names and stringify non-Error details",
+	"runner results keep error names and messages and serialize other values",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(scope, "runner error detail");
@@ -555,7 +581,7 @@ test(
 );
 
 test(
-	"repeated producer failures in one worker are recorded and logged once",
+	"repeated producer failures are logged once while the marker is pending and after it persists",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
@@ -590,6 +616,7 @@ test(
 				captureOutcome(() => emit("first", 0)),
 				captureOutcome(() => emit("second", 1)),
 			]);
+			failures.push(await captureOutcome(() => emit("third", 2)));
 			await completeManifest(context, "complete");
 			return {
 				errors: failures.map((failure) => failureOf(failure)),
@@ -607,8 +634,7 @@ test(
 			};
 		},
 		verify: ({ errors, manifest, marker }, { reportingError }) => {
-			expect(errors[0]).toBeDefined();
-			expect(errors[1]).toBeDefined();
+			expect(errors.every((error) => error !== undefined)).toBe(true);
 			expect(reportingError).toHaveBeenCalledTimes(1);
 			expect(marker).toMatchObject({
 				name: "Error",
@@ -757,7 +783,66 @@ test(
 );
 
 test(
-	"the Testmints reporter marks the manifest incomplete when a runner result cannot be written",
+	"a producer sink recreates an events directory removed after setup",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"removed events directory",
+			);
+			const context = { outputDir, runId: "run-events-removed" };
+			await startManifest(context);
+			const runDirectory = resolve(outputDir, context.runId);
+			const events = resolve(runDirectory, "events");
+			const sink = new NdjsonEventSink(context);
+			const event = (attemptId: string, seq: number) => ({
+				v: 1 as const,
+				kind: "attempt.start" as const,
+				runId: context.runId,
+				producerId: "test-producer",
+				attemptId,
+				testId: `test-${attemptId}`,
+				title: "test title",
+				seq,
+				timestamp: new Date().toISOString(),
+			});
+			await sink.emit(event("first", 0));
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			return { context, runDirectory, events, sink, event, reportingError };
+		},
+		exercise: async ({ context, runDirectory, events, sink, event }) => {
+			await rm(events, { recursive: true, force: true });
+			const failed = await captureOutcome(() => sink.emit(event("second", 1)));
+			await sink.emit(event("third", 2));
+			await completeManifest(context, "complete");
+			return {
+				error: failureOf(failed),
+				producerEvents: await producerEvents(
+					resolve(events, `producer-${process.pid}-${threadId}.ndjson`),
+				),
+				manifest: await readManifest(runDirectory),
+			};
+		},
+		verify: ({ error, producerEvents, manifest }, { reportingError }) => {
+			expect(error).toBeDefined();
+			expect(reportingError).toHaveBeenCalledTimes(1);
+			expect(producerEvents).toMatchObject([
+				{ kind: "attempt.start", attemptId: "third" },
+			]);
+			expect(manifest).toMatchObject({
+				status: "incomplete",
+				producerFiles: [`producer-${process.pid}-${threadId}.ndjson`],
+				failureFiles: [`producer-${process.pid}-${threadId}.failure.json`],
+			});
+		},
+	}),
+);
+
+test(
+	"the reporter finalizes an incomplete manifest after a runner result cannot be written",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(

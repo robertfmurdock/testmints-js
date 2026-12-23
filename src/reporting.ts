@@ -74,14 +74,10 @@ export class NdjsonEventSink implements EventSink {
 			this.#ready ??= mkdir(resolve(this.#file, ".."), {
 				recursive: true,
 			}).then(() => undefined);
-			try {
-				await this.#ready;
-			} catch (error) {
-				this.#ready = undefined;
-				throw error;
-			}
+			await this.#ready;
 			await appendFile(this.#file, `${JSON.stringify(event)}\n`, "utf8");
 		} catch (error) {
+			this.#ready = undefined;
 			await this.recordFailure(error);
 			throw error;
 		}

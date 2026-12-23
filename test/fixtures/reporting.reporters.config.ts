@@ -3,16 +3,22 @@ import type { Reporter } from "vitest/node";
 
 import { testmintsVitest } from "../../src/vitest.js";
 
-const reporter: Reporter = {
+const firstReporter: Reporter = {
 	onTestRunEnd() {
-		console.log("configured reporter ran");
+		console.log("first configured reporter ran");
+	},
+};
+
+const secondReporter: Reporter = {
+	onTestRunEnd() {
+		console.log("second configured reporter ran");
 	},
 };
 
 export default defineConfig({
 	test: {
 		include: ["test/fixtures/reporting.case.ts"],
-		reporters: [reporter],
+		reporters: [firstReporter, secondReporter],
 	},
 	plugins: [
 		testmintsVitest({
