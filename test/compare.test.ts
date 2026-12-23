@@ -1,0 +1,348 @@
+import { afterAll, expect, test, vi } from "vitest";
+import { createMint } from "../src/vitest.js";
+import {
+	compileComparison,
+	interruptDuringFirstTest,
+	recordRepeatedRuns,
+	recordRuns,
+	titled,
+} from "./comparison.js";
+import type { SuiteTest } from "./fixtures/board-suite.case.js";
+
+const mint = createMint(
+	{ shared: ({ scope }) => compileComparison(scope) },
+	afterAll,
+);
+
+// Setup records real Vitest runs.
+vi.setConfig({ testTimeout: 15_000 });
+
+test(
+	"tests are ranked by setup saved, and the total shows when a wait only moved",
+	mint({
+		setup: async ({ compareScript }, { scope }) => {
+			const removedMs = 600;
+			const movedMs = 700;
+			const trend = { title: "draws a trend", setupMs: 1000, verifyMs: 70 };
+			const status = {
+				title: "refreshes the build status",
+				setupMs: 800,
+				exerciseMs: 20,
+				verifyMs: 5,
+			};
+			const runs = await recordRuns(scope, {
+				before: [trend, status],
+				after: [
+					{ ...trend, setupMs: trend.setupMs - removedMs },
+					{
+						...status,
+						setupMs: status.setupMs - movedMs,
+						exerciseMs: status.exerciseMs + movedMs,
+					},
+				],
+			});
+			return { compareScript, runs, trend, status, removedMs, movedMs };
+		},
+		exercise: ({ compareScript, runs }) =>
+			compareScript("--before", runs.before, "--after", runs.after),
+		verify: (
+			{ ranking, summedWork },
+			{ trend, status, removedMs, movedMs },
+		) => {
+			expect(ranking).toMatchObject([
+				{
+					title: titled(status.title),
+					setup: { deltaMs: -movedMs },
+					exercise: { deltaMs: movedMs },
+					total: { deltaMs: 0 },
+				},
+				{
+					title: titled(trend.title),
+					setup: { deltaMs: -removedMs },
+					exercise: { deltaMs: 0 },
+					total: { deltaMs: -removedMs },
+				},
+			]);
+			expect(summedWork.deltaMs).toBe(-removedMs);
+		},
+	}),
+);
+
+test(
+	"repeated runs show a median and range, so one slow run does not decide the result",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const typicalMs = 1750;
+			const slowMs = 2900;
+			const fastMs = 1700;
+			const run = (setupMs: number) => [
+				{ title: "draws a trend", setupMs, verifyMs: 70 },
+			];
+			const runs = await recordRepeatedRuns(scope, {
+				before: [run(typicalMs), run(slowMs), run(fastMs)],
+				after: [run(400), run(500)],
+			});
+			return { compare, runs, typicalMs, slowMs, fastMs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ ranking }, { typicalMs, slowMs, fastMs }) => {
+			expect(ranking).toMatchObject([
+				{
+					setup: {
+						before: { medianMs: typicalMs, minMs: fastMs, maxMs: slowMs },
+						after: { medianMs: 450, minMs: 400, maxMs: 500 },
+						deltaMs: 450 - typicalMs,
+					},
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"replacing a cheap test with an expensive one does not hide a saving elsewhere",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const savedMs = 20;
+			const trend = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
+			const cheap = { title: "prints the board", setupMs: 300, verifyMs: 5 };
+			const costly = { title: "shares the board", setupMs: 500, verifyMs: 5 };
+			const runs = await recordRuns(scope, {
+				before: [trend, cheap],
+				after: [{ ...trend, setupMs: trend.setupMs - savedMs }, costly],
+			});
+			return { compare, runs, trend, cheap, costly, savedMs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: (
+			{ workload, ranking, summedWork },
+			{ trend, cheap, costly, savedMs },
+		) => {
+			expect(workload.added).toEqual([titled(costly.title)]);
+			expect(workload.removed).toEqual([titled(cheap.title)]);
+			expect(ranking).toMatchObject([
+				{ title: titled(trend.title), setup: { deltaMs: -savedMs } },
+			]);
+			expect(summedWork.deltaMs).toBe(-savedMs);
+		},
+	}),
+);
+
+test(
+	"inserting a test above another one does not stop it from being compared",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const savedMs = 20;
+			const trend = { title: "draws a trend", setupMs: 100, verifyMs: 70 };
+			const inserted = { title: "shows a count", setupMs: 500, verifyMs: 5 };
+			const runs = await recordRuns(scope, {
+				before: [trend],
+				after: [inserted, { ...trend, setupMs: trend.setupMs - savedMs }],
+			});
+			return { compare, runs, trend, inserted, savedMs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { trend, inserted, savedMs }) => {
+			expect(workload.added).toEqual([titled(inserted.title)]);
+			expect(ranking).toMatchObject([
+				{ title: titled(trend.title), setup: { deltaMs: -savedMs } },
+			]);
+		},
+	}),
+);
+
+test(
+	"a test that was retried, failed, skipped or run without mint is listed instead of ranked",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const changed: (SuiteTest & { outcome: string })[] = [
+				{
+					title: "loads the build status",
+					behavior: "fails once",
+					outcome: "retried",
+				},
+				{
+					title: "names the build owner",
+					behavior: "fails",
+					outcome: "failed",
+				},
+				{
+					title: "exports the history",
+					behavior: "is skipped",
+					outcome: "skipped",
+				},
+				{
+					title: "links to the board",
+					behavior: "runs without mint",
+					outcome: "passed without timings",
+				},
+			];
+			const runs = await recordRuns(scope, {
+				before: changed.map(({ title }) => title),
+				after: changed,
+			});
+			return { compare, runs, changed };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { changed }) => {
+			const listed = changed.map(({ title, outcome }) => ({
+				title: titled(title),
+				reason: "needs one passing attempt in every run",
+				before: ["passed"],
+				after: [outcome],
+			}));
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toEqual(expect.arrayContaining(listed));
+			expect(workload.notCompared).toHaveLength(changed.length);
+		},
+	}),
+);
+
+test(
+	"summed work can rise while the wait gets shorter, so elapsed time stays unknown",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const testMs = 100;
+			const waitBeforeMs = 200;
+			const waitAfterMs = 150;
+			const between = (startsAtMs: number, endsAtMs: number) => ({
+				startsAtMs,
+				setupMs: endsAtMs - startsAtMs - 20,
+				exerciseMs: 10,
+				verifyMs: 10,
+			});
+			const trend = "draws a trend";
+			const status = "refreshes the build status";
+			const runs = await recordRuns(scope, {
+				before: [
+					{ title: trend, ...between(0, testMs) },
+					{ title: status, ...between(testMs, waitBeforeMs) },
+				],
+				after: [
+					{ title: trend, ...between(0, waitAfterMs) },
+					{ title: status, ...between(0, waitAfterMs) },
+				],
+			});
+			return { compare, runs, slowerMs: waitAfterMs - testMs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ ranking, summedWork, elapsed }, { slowerMs }) => {
+			expect(ranking).toMatchObject([
+				{ total: { deltaMs: slowerMs } },
+				{ total: { deltaMs: slowerMs } },
+			]);
+			expect(summedWork.deltaMs).toBe(2 * slowerMs);
+			expect(elapsed).toBe("unknown");
+		},
+	}),
+);
+
+test(
+	"a test that had no setup cost shows the full increase",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const addedMs = 40;
+			const trend = { title: "draws a trend", setupMs: 0, verifyMs: 70 };
+			const runs = await recordRuns(scope, {
+				before: [trend],
+				after: [{ ...trend, setupMs: addedMs }],
+			});
+			return { compare, runs, addedMs };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ ranking }, { addedMs }) => {
+			expect(ranking).toMatchObject([
+				{
+					setup: {
+						before: { medianMs: 0 },
+						after: { medianMs: addedMs },
+						deltaMs: addedMs,
+					},
+				},
+			]);
+		},
+	}),
+);
+
+test(
+	"swapping two tests with the same title does not look like a saving in one of them",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const title = "renders a panel";
+			const quick = { title, setupMs: 10, verifyMs: 5 };
+			const slow = { title, setupMs: 500, verifyMs: 5 };
+			const runs = await recordRuns(scope, {
+				before: [slow, quick],
+				after: [quick, slow],
+			});
+			return { compare, runs, title };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { title }) => {
+			expect(ranking).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{ title: titled(title), reason: "several tests share this title" },
+			]);
+		},
+	}),
+);
+
+test(
+	"an interrupted run leaves its missing test unknown instead of calling it removed",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const running = "draws a trend";
+			const neverStarted = "refreshes the build status";
+			const runs = await recordRuns(scope, {
+				before: [running, neverStarted],
+				after: [running, neverStarted],
+			});
+			await interruptDuringFirstTest(runs.after);
+			return { compare, runs, running, neverStarted };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload }, { running, neverStarted }) => {
+			expect(workload.incompleteRuns).toMatchObject([
+				{ diagnostics: [expect.stringContaining("Incomplete attempt")] },
+			]);
+			expect(workload.removed).toEqual([]);
+			const outcomeAfter = (title: string, outcome: string) =>
+				expect.objectContaining({ title: titled(title), after: [outcome] });
+			expect(workload.notCompared).toEqual(
+				expect.arrayContaining([
+					outcomeAfter(running, "incomplete"),
+					outcomeAfter(neverStarted, "unknown"),
+				]),
+			);
+		},
+	}),
+);
+
+test(
+	"a test missing from one of several runs is not compared, rather than added or removed",
+	mint({
+		setup: async ({ compare }, { scope }) => {
+			const always = "draws a trend";
+			const sometimes = "refreshes the build status";
+			const runs = await recordRepeatedRuns(scope, {
+				before: [[always, sometimes], [always]],
+				after: [[always, sometimes], [always]],
+			});
+			return { compare, runs, always, sometimes };
+		},
+		exercise: ({ compare, runs }) => compare(runs),
+		verify: ({ workload, ranking }, { always, sometimes }) => {
+			expect(ranking).toMatchObject([{ title: titled(always) }]);
+			expect(workload.added).toEqual([]);
+			expect(workload.removed).toEqual([]);
+			expect(workload.notCompared).toMatchObject([
+				{
+					title: titled(sometimes),
+					reason: "needs one passing attempt in every run",
+					before: ["passed", "absent"],
+					after: ["passed", "absent"],
+				},
+			]);
+		},
+	}),
+);

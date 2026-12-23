@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ResourceScope, TestmintEvent } from "../src/index.js";
 import { type RunnerResultEvent, readManifest } from "../src/reporting.js";
+import type { SuiteTest } from "./fixtures/board-suite.case.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
 const run = promisify(execFile);
@@ -51,6 +52,14 @@ export async function recordingIn(root: string) {
 }
 
 export function runVitest(outputDir: string, ...args: string[]) {
+	return runVitestWith({}, outputDir, args);
+}
+
+function runVitestWith(
+	env: Record<string, string>,
+	outputDir: string,
+	args: string[],
+) {
 	return run(
 		process.execPath,
 		[
@@ -60,18 +69,39 @@ export function runVitest(outputDir: string, ...args: string[]) {
 			"--config",
 			"test/fixtures/reporting.config.ts",
 		],
-		{ env: { ...process.env, TESTMINTS_VITEST_OUTPUT: outputDir } },
+		{ env: { ...process.env, ...env, TESTMINTS_VITEST_OUTPUT: outputDir } },
 	);
 }
 
-export async function recordVitestRun(
+export function recordVitestRun(
 	scope: ResourceScope,
 	expected: "passed" | "failed",
 	...args: string[]
 ) {
+	return recordVitestWith({}, scope, expected, args);
+}
+
+/** Record a suite made of these tests, in this order. */
+export function recordSuite(
+	scope: ResourceScope,
+	expected: "passed" | "failed",
+	suite: SuiteTest[],
+) {
+	const env = { BOARD_SUITE: JSON.stringify(suite) };
+	return recordVitestWith(env, scope, expected, [
+		"test/fixtures/board-suite.case.ts",
+	]);
+}
+
+async function recordVitestWith(
+	env: Record<string, string>,
+	scope: ResourceScope,
+	expected: "passed" | "failed",
+	args: string[],
+) {
 	const runs = await temporaryDirectory(scope, "Vitest recordings");
 	try {
-		await runVitest(runs, ...args);
+		await runVitestWith(env, runs, args);
 	} catch (error) {
 		if (
 			expected === "failed" &&

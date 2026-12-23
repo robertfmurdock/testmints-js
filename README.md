@@ -192,6 +192,42 @@ and recognize an interrupted attempt. The [ranking example](https://github.com/r
 sorts passing attempts by verification time, fastest first. It refuses incomplete runs and
 excludes tests with an unattributed failure.
 
+### Did setup get cheaper?
+
+A wait removed from setup saves time. A wait moved into exercise only looks like a saving if
+setup is all you compare. The [comparison example](https://github.com/robertfmurdock/testmints-js/blob/HEAD/examples/compare.mts)
+puts every phase beside the setup change. Copy it into your project and edit it to suit. Node 22.18
+and later can run it without compiling.
+
+```sh
+node compare.mts --before .testmints/run-… --after .testmints/run-…
+```
+
+It prints JSON, starting with what changed in the workload. Tests can be added, removed or
+impossible to compare. The rest are ranked by setup change, largest saving first. This test moved
+700 ms from setup to exercise.
+
+|          | `before.medianMs` | `after.medianMs` | `deltaMs` |
+| -------- | ----------------: | ---------------: | --------: |
+| Setup    |               800 |              100 |      -700 |
+| Exercise |                20 |              720 |       700 |
+| Total    |               825 |              825 |         0 |
+
+- **Matching** uses the full title, including the file, which must appear once in every run.
+  Tests that share a title are listed under `notCompared`, because nothing shows which is which.
+  Titles leave out the Vitest project name, so compare runs of the same projects.
+- **Retries** are never compared. A test needs exactly one passing attempt in every run. Skips,
+  failures, interrupted attempts and tests without phase timings are listed with their outcomes.
+- **Incomplete runs** come first, with their diagnostics. A test missing from one is `unknown`,
+  because the recording may have stopped before reaching it.
+- **Elapsed time** is always `unknown`. `summedWork` adds up the phases of the compared tests.
+  When tests overlap, that sum can rise while the run finishes sooner. Time the runner's process
+  to find out how long someone waited.
+
+Repeat `--before` and `--after` to compare several runs by median and range. Changes are in
+milliseconds because a phase that started at zero has no meaningful percentage. The script sets
+no budget. The [comparison tests](test/compare.test.ts) show each of these cases.
+
 ## Development
 
 `npm run check` runs formatting/lint checks, type fixtures, and the test suite. Every test is both

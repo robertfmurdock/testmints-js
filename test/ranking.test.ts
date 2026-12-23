@@ -3,11 +3,11 @@ import { resolve } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { createMint } from "../src/vitest.js";
 import { captureOutcome } from "./capture-outcome.js";
-import { compileRankingExample, setTimings } from "./ranking.js";
+import { compileExample, setTimings } from "./example-scripts.js";
 import { playwrightRetry, recordVitestRun } from "./saved-runs.js";
 
 const mint = createMint(
-	{ shared: ({ scope }) => compileRankingExample(scope) },
+	{ shared: ({ scope }) => compileExample(scope, "rank") },
 	afterAll,
 );
 
