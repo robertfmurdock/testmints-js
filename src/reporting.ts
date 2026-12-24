@@ -114,6 +114,8 @@ export class NdjsonEventSink implements EventSink {
 }
 
 export async function startManifest(context: ReportingContext): Promise<void> {
+	reportedProducerFailures.clear();
+	pendingProducerFailures.clear();
 	const directory = resolve(context.outputDir, context.runId);
 	await mkdir(resolve(directory, "events"), { recursive: true });
 	await writeFile(
@@ -173,18 +175,25 @@ export async function completeManifest(
 		status = "incomplete";
 	}
 	if (failureFiles.length > 0) status = "incomplete";
-	await writeFile(
-		resolve(directory, "manifest.json"),
-		JSON.stringify({
-			v: 1,
-			runId: context.runId,
-			status,
-			...(verdict && { verdict }),
-			producerFiles,
-			failureFiles,
-		} satisfies RunManifest),
-		"utf8",
-	);
+	try {
+		await writeFile(
+			resolve(directory, "manifest.json"),
+			JSON.stringify({
+				v: 1,
+				runId: context.runId,
+				status,
+				...(verdict && { verdict }),
+				producerFiles,
+				failureFiles,
+			} satisfies RunManifest),
+			"utf8",
+		);
+	} catch (error) {
+		console.error(
+			"Testmints reporting could not finalize its artifacts.",
+			error,
+		);
+	}
 }
 
 export async function readManifest(directory: string): Promise<RunManifest> {

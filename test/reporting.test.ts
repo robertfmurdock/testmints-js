@@ -361,6 +361,40 @@ test(
 );
 
 test(
+	"a completeManifest write failure is reported instead of thrown",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(scope, "unwritable manifest");
+			const context = { outputDir, runId: "run-unwritable-manifest" };
+			await startManifest(context);
+			const manifestPath = resolve(
+				context.outputDir,
+				context.runId,
+				"manifest.json",
+			);
+			await rm(manifestPath, { force: true });
+			await mkdir(manifestPath, { recursive: true });
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			return { context, reportingError };
+		},
+		exercise: async ({ context }) => {
+			await captureOutcome(() =>
+				completeManifest(context, "complete", "passed"),
+			);
+		},
+		verify: async (_, { reportingError }) => {
+			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
+				"Testmints reporting could not finalize its artifacts.",
+				expect.any(Error),
+			);
+		},
+	}),
+);
+
+test(
 	"a producer failure after saving an event makes the manifest incomplete",
 	mint({
 		setup: async ({ scope }) => {
@@ -738,6 +772,53 @@ test(
 );
 
 test(
+	"a new run start clears failure dedup so a repeated failure is logged again",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(
+				scope,
+				"repeated run producer failure",
+			);
+			const reportingError = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+			scope.defer("restore console error", () => reportingError.mockRestore());
+			const context = { outputDir, runId: "run-repeated-run" };
+			await startManifest(context);
+			const events = resolve(outputDir, context.runId, "events");
+			await chmod(events, 0o555);
+			scope.defer("restore events directory", () => chmod(events, 0o755));
+			return { context, reportingError };
+		},
+		exercise: async ({ context }) => {
+			const emit = (attemptId: string, seq: number) =>
+				new NdjsonEventSink(context).emit({
+					v: 1,
+					kind: "attempt.start",
+					runId: context.runId,
+					producerId: "test-producer",
+					attemptId,
+					testId: `test-${attemptId}`,
+					title: "test title",
+					seq,
+					timestamp: new Date().toISOString(),
+				});
+			await captureOutcome(() => emit("first", 0));
+			await startManifest(context);
+			await captureOutcome(() => emit("second", 1));
+			await completeManifest(context, "complete");
+			return {
+				manifest: await readManifest(resolve(context.outputDir, context.runId)),
+			};
+		},
+		verify: ({ manifest }, { reportingError }) => {
+			expect(reportingError).toHaveBeenCalledTimes(2);
+			expect(manifest.status).toBe("incomplete");
+		},
+	}),
+);
+
+test(
 	"a later producer failure retries a marker that could not be written earlier",
 	mint({
 		setup: async ({ scope }) => {
@@ -1004,6 +1085,46 @@ test(
 				producerFiles: [`producer-${process.pid}-${threadId}.ndjson`],
 				failureFiles: [`producer-${process.pid}-${threadId}.failure.json`],
 			});
+		},
+	}),
+);
+
+test(
+	"a pending Vitest result does not produce a runner result",
+	mint({
+		setup: async ({ scope }) => {
+			const outputDir = await temporaryDirectory(scope, "pending result");
+			const { context, reporter, reportingError } = await captureReporter(
+				scope,
+				outputDir,
+			);
+			await reporter.onTestRunStart?.([]);
+			await reporter.onTestCaseResult?.({
+				id: "test-1",
+				fullName: "downloads a report",
+				module: { relativeModuleId: "report.test.ts" },
+				result: () => ({ state: "pending", errors: undefined }),
+			} as Parameters<NonNullable<typeof reporter.onTestCaseResult>>[0]);
+			await reporter.onTestRunEnd?.([], [], "passed");
+			return { context, reportingError };
+		},
+		exercise: async ({ context }) => {
+			const runnerPath = resolve(
+				context.outputDir,
+				context.runId,
+				"events",
+				"runner.ndjson",
+			);
+			try {
+				await readFile(runnerPath, "utf8");
+				return { runnerResultExists: true };
+			} catch {
+				return { runnerResultExists: false };
+			}
+		},
+		verify: ({ runnerResultExists }, { reportingError }) => {
+			expect(runnerResultExists).toBe(false);
+			expect(reportingError).not.toHaveBeenCalled();
 		},
 	}),
 );

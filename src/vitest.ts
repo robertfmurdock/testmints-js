@@ -170,7 +170,12 @@ class TestmintsReporter implements Reporter {
 		testCase: Parameters<NonNullable<Reporter["onTestCaseResult"]>>[0],
 	): Promise<void> {
 		const result = testCase.result();
-		if (result.state === "pending") return;
+		if (
+			result.state !== "passed" &&
+			result.state !== "failed" &&
+			result.state !== "skipped"
+		)
+			return;
 		try {
 			await appendRunnerResult(this.context, {
 				testId: testCase.id,
