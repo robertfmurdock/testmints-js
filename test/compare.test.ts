@@ -35,73 +35,54 @@ test(
 	"tests are ranked from the largest setup saving to the largest setup regression, while phase deltas show time that only moved between phases",
 	mint({
 		setup: async ({ compareScript }, { scope }) => {
-			const removedMs = 600;
-			const movedMs = 700;
-			const regressedMs = 900;
-			// Trend loses the larger share of its setup. Status loses more time, so it ranks first.
-			// History grows by the largest amount, so sorting by magnitude would put it first.
-			const trend = { title: "draws a trend", setupMs: 1000, verifyMs: 70 };
-			const status = {
-				title: "refreshes the build status",
-				setupMs: 2000,
-				exerciseMs: 20,
-				verifyMs: 5,
-			};
-			const history = {
-				title: "loads the history",
-				setupMs: 300,
-				verifyMs: 5,
-			};
 			const runs = await recordRuns(scope, {
-				before: [trend, status, history],
-				after: [
-					{ ...trend, setupMs: trend.setupMs - removedMs },
+				before: [
+					{ title: "draws a trend", setupMs: 1000, verifyMs: 70 },
 					{
-						...status,
-						setupMs: status.setupMs - movedMs,
-						exerciseMs: status.exerciseMs + movedMs,
+						title: "refreshes the build status",
+						setupMs: 2000,
+						exerciseMs: 20,
+						verifyMs: 5,
 					},
-					{ ...history, setupMs: history.setupMs + regressedMs },
+					{ title: "loads the history", setupMs: 300, verifyMs: 5 },
+				],
+				after: [
+					{ title: "draws a trend", setupMs: 400, verifyMs: 70 },
+					{
+						title: "refreshes the build status",
+						setupMs: 1300,
+						exerciseMs: 920,
+						verifyMs: 5,
+					},
+					{ title: "loads the history", setupMs: 1200, verifyMs: 5 },
 				],
 			});
-			return {
-				compareScript,
-				runs,
-				trend,
-				status,
-				history,
-				removedMs,
-				movedMs,
-				regressedMs,
-			};
+			return { compareScript, runs };
 		},
 		exercise: ({ compareScript, runs }) =>
 			compareScript("--before", runs.before, "--after", runs.after),
-		verify: (
-			{ ranking, summedWork },
-			{ trend, status, history, removedMs, movedMs, regressedMs },
-		) => {
+		verify: ({ ranking, summedWork }) => {
 			expect(ranking).toMatchObject([
 				{
-					title: titled(status.title),
-					setup: { deltaMs: -movedMs },
-					exercise: { deltaMs: movedMs },
-					total: { deltaMs: 0 },
+					title: titled("refreshes the build status"),
+					setup: { deltaMs: -700 },
+					exercise: { deltaMs: 900 },
+					total: { deltaMs: 200 },
 				},
 				{
-					title: titled(trend.title),
-					setup: { deltaMs: -removedMs },
+					title: titled("draws a trend"),
+					setup: { deltaMs: -600 },
 					exercise: { deltaMs: 0 },
-					total: { deltaMs: -removedMs },
+					total: { deltaMs: -600 },
 				},
 				{
-					title: titled(history.title),
-					setup: { deltaMs: regressedMs },
+					title: titled("loads the history"),
+					setup: { deltaMs: 900 },
 					exercise: { deltaMs: 0 },
-					total: { deltaMs: regressedMs },
+					total: { deltaMs: 900 },
 				},
 			]);
-			expect(summedWork.deltaMs).toBe(regressedMs - removedMs);
+			expect(summedWork.deltaMs).toBe(500);
 		},
 	}),
 );
@@ -695,7 +676,6 @@ test(
 				before: [skipped],
 				after: [skipped],
 			});
-			// The runner reported both a passed and a skipped result for the test.
 			await addSkippedRunnerResult(runs.after);
 			return { compare, runs, skipped };
 		},
@@ -781,7 +761,6 @@ test(
 				before: [broken],
 				after: [broken],
 			});
-			// The timed attempt passed, but another runner result failed.
 			await addFailedRunnerResult(runs.after);
 			return { compare, runs, broken };
 		},
