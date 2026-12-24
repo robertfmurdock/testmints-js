@@ -65,6 +65,7 @@
 		"release:pack": "npm run build && node scripts/pack-release.mjs",
 		"release:verify": "node scripts/verify-release-package.mjs",
 		"release:tag": "bash scripts/tag-release.sh",
+		"release:tag:rehearse": "bash scripts/rehearse-release-tag.sh",
 		"cards": "npm exec --yes --package=@continuous-excellence/work-cards@5.22.2 -- work-cards"
 	},
 	"devDependencies": {

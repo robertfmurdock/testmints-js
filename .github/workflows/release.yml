@@ -30,6 +30,8 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - run: npm run check
+      - name: Rehearse the release tag
+        run: npm run --silent release:tag:rehearse
       - name: Collect dashboard test results
         if: always()
         run: |
