@@ -59,6 +59,18 @@ contract. Arrange meaningful inputs once and carry them through exercise into ve
 than restating them as disconnected literals. Helpers may arrange reusable worlds or name stable
 assertions, but should leave the subject action visible.
 
+### Prefer structure over comments
+
+If a test needs a comment to explain what it does, restructure the test instead. Extract a helper,
+name an intermediate value, or split the scenario so the intent is visible in the code. Comments
+should explain why a decision was made or what external behavior is being relied on, not repeat
+what the code already says. A comment that describes the mechanics of a test is a signal that the
+test is hard to read — fix the structure, not the annotation.
+
+Exceptional circumstances — such as documenting an external fixture's behavior that cannot be
+inferred from the test, or explaining a deliberate trade-off — may warrant a comment. Otherwise,
+delete the comment and make the code clearer.
+
 Tests are release evidence, not coverage theater. Test the real public behavior at the narrowest
 meaningful interface. Avoid tests that merely repeat implementation structure or source text.
 

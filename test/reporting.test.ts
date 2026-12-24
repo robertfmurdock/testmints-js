@@ -11,8 +11,9 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
 import { expect, test, vi } from "vitest";
-
+import type { Reporter } from "vitest/node";
 import type { ResourceScope } from "../src/index.js";
+import type { ReportingContext } from "../src/reporting.js";
 import {
 	appendRunnerResult,
 	completeManifest,
@@ -33,6 +34,49 @@ import {
 	runVitestWithConfig,
 } from "./saved-runs.js";
 import { temporaryDirectory } from "./temporary-directory.js";
+
+/** Build the plugin's reporter and context for a real output dir, restoring console.error afterward. */
+async function captureReporter(
+	scope: ResourceScope,
+	outputDir: string,
+): Promise<{
+	context: ReportingContext;
+	reporter: Reporter;
+	reportingError: ReturnType<typeof vi.spyOn>;
+}> {
+	const reportingError = vi
+		.spyOn(console, "error")
+		.mockImplementation(() => undefined);
+	scope.defer("restore console error", () => reportingError.mockRestore());
+	const plugin = testmintsVitest({ outputDir });
+	if (typeof plugin.config !== "function")
+		throw new Error("Expected plugin config hook");
+	const config = await plugin.config.call(
+		{
+			debug: () => undefined,
+			error: (message) => {
+				throw new Error(String(message));
+			},
+			info: () => undefined,
+			meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
+			warn: () => undefined,
+		},
+		{ test: {} },
+		{ mode: "test", command: "serve" },
+	);
+	const context = config?.test?.provide?.testmints;
+	const reporter = Array.isArray(config?.test?.reporters)
+		? config.test.reporters[1]
+		: undefined;
+	if (
+		!context ||
+		!reporter ||
+		typeof reporter !== "object" ||
+		Array.isArray(reporter)
+	)
+		throw new Error("Expected Testmints reporter and context");
+	return { context, reporter, reportingError };
+}
 
 test(
 	"Testmints saves one complete phase timeline alongside the native test result",
@@ -940,7 +984,6 @@ test(
 			const failed = await captureOutcome(() =>
 				sink.emit({ ...event, attemptId: "failed", seq: 0 }),
 			);
-			// Remove the directory holding both the blocked producer path and the first marker.
 			await rm(events, { recursive: true, force: true });
 			await sink.emit(event);
 			await completeManifest(context, "complete");
@@ -973,37 +1016,10 @@ test(
 				scope,
 				"blocked Vitest runner",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
-			const plugin = testmintsVitest({ outputDir });
-			if (typeof plugin.config !== "function")
-				throw new Error("Expected plugin config hook");
-			const config = await plugin.config.call(
-				{
-					debug: () => undefined,
-					error: (message) => {
-						throw new Error(String(message));
-					},
-					info: () => undefined,
-					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
-					warn: () => undefined,
-				},
-				{ test: {} },
-				{ mode: "test", command: "serve" },
+			const { context, reporter, reportingError } = await captureReporter(
+				scope,
+				outputDir,
 			);
-			const context = config?.test?.provide?.testmints;
-			const reporter = Array.isArray(config?.test?.reporters)
-				? config.test.reporters[1]
-				: undefined;
-			if (
-				!context ||
-				!reporter ||
-				typeof reporter !== "object" ||
-				Array.isArray(reporter)
-			)
-				throw new Error("Expected Testmints reporter and context");
 			await reporter.onTestRunStart?.([]);
 			await mkdir(
 				resolve(context.outputDir, context.runId, "events", "runner.ndjson"),
@@ -1041,37 +1057,10 @@ test(
 				scope,
 				"blocked manifest start",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
-			const plugin = testmintsVitest({ outputDir });
-			if (typeof plugin.config !== "function")
-				throw new Error("Expected plugin config hook");
-			const config = await plugin.config.call(
-				{
-					debug: () => undefined,
-					error: (message) => {
-						throw new Error(String(message));
-					},
-					info: () => undefined,
-					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
-					warn: () => undefined,
-				},
-				{ test: {} },
-				{ mode: "test", command: "serve" },
+			const { context, reporter, reportingError } = await captureReporter(
+				scope,
+				outputDir,
 			);
-			const context = config?.test?.provide?.testmints;
-			const reporter = Array.isArray(config?.test?.reporters)
-				? config.test.reporters[1]
-				: undefined;
-			if (
-				!context ||
-				!reporter ||
-				typeof reporter !== "object" ||
-				Array.isArray(reporter)
-			)
-				throw new Error("Expected Testmints reporter and context");
 			const runDirectory = resolve(outputDir, context.runId);
 			await mkdir(resolve(runDirectory, "manifest.json"), {
 				recursive: true,
@@ -1112,37 +1101,10 @@ test(
 				scope,
 				"blocked final manifest",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
-			const plugin = testmintsVitest({ outputDir });
-			if (typeof plugin.config !== "function")
-				throw new Error("Expected plugin config hook");
-			const config = await plugin.config.call(
-				{
-					debug: () => undefined,
-					error: (message) => {
-						throw new Error(String(message));
-					},
-					info: () => undefined,
-					meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
-					warn: () => undefined,
-				},
-				{ test: {} },
-				{ mode: "test", command: "serve" },
+			const { context, reporter, reportingError } = await captureReporter(
+				scope,
+				outputDir,
 			);
-			const context = config?.test?.provide?.testmints;
-			const reporter = Array.isArray(config?.test?.reporters)
-				? config.test.reporters[1]
-				: undefined;
-			if (
-				!context ||
-				!reporter ||
-				typeof reporter !== "object" ||
-				Array.isArray(reporter)
-			)
-				throw new Error("Expected Testmints reporter and context");
 			await reporter.onTestRunStart?.([]);
 			const manifestPath = resolve(
 				context.outputDir,
@@ -1151,7 +1113,7 @@ test(
 			);
 			await rm(manifestPath, { force: true });
 			await mkdir(manifestPath);
-			return { reporter, reportingError };
+			return { context, reporter, reportingError };
 		},
 		exercise: async ({ reporter }) => {
 			await reporter.onTestRunEnd?.([], [], "passed");
