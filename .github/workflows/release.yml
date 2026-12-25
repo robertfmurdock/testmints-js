@@ -30,8 +30,6 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - run: npm run check
-      - name: Rehearse the release tag
-        run: npm run --silent release:tag:rehearse
       - name: Collect dashboard test results
         if: always()
         run: |
@@ -119,6 +117,11 @@ jobs:
         run: |
           decision="$(node scripts/compare-release.mjs @continuous-excellence/testmints-js .release/*.tgz)"
           echo "$decision" >> "$GITHUB_OUTPUT"
+      - name: Rehearse the release tag
+        if: steps.comparison.outputs.publish == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: npx --no-install tagger tag --dry-run=true --version "$RELEASE_VERSION"
       - name: Publish with npm trusted publishing
         if: steps.comparison.outputs.publish == 'true'
         run: npm publish .release/*.tgz --access public
