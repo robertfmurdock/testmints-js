@@ -64,7 +64,23 @@ interface ResourceEndedEvent extends EventBase, ResourceOperation {
 	durationMs: number;
 }
 
+interface SharedPreparation {
+	kind: "shared.prepare";
+	preparationId: string;
+	status: "passed" | "failed";
+	durationMs: number;
+}
+
+interface SharedUse {
+	kind: "shared.use";
+	preparationId: string;
+	mode: "wait" | "reuse";
+	waitMs: number;
+}
+
 export type TestmintEvent =
+	| (EventBase & SharedPreparation)
+	| (EventBase & SharedUse)
 	| ResourceStartedEvent
 	| ResourceEndedEvent
 	| AttemptStartedEvent
@@ -73,6 +89,8 @@ export type TestmintEvent =
 	| PhaseEndedEvent;
 
 export type EventPayload =
+	| SharedPreparation
+	| SharedUse
 	| Omit<ResourceStartedEvent, keyof EventBase>
 	| Omit<ResourceEndedEvent, keyof EventBase>
 	| Omit<AttemptStartedEvent, keyof EventBase>
@@ -392,6 +410,8 @@ class TemplateLifetime {
 	readonly #active = new Set<Promise<void>>();
 	readonly #children = new Set<TemplateLifetime>();
 	#preparation: Promise<unknown> | undefined;
+	#preparationId: string | undefined;
+	#settled = false;
 	#disposal: Promise<void> | undefined;
 
 	constructor(
@@ -446,26 +466,64 @@ class TemplateLifetime {
 		this.#active.add(active);
 	}
 
-	#prepare(): Promise<unknown> {
-		this.#preparation ??= Promise.resolve().then(() => this.#initialize());
+	#prepare(emitter?: EventEmitter): Promise<unknown> {
+		this.#preparation ??= Promise.resolve().then(() =>
+			this.#initialize(emitter),
+		);
 		return this.#preparation;
 	}
 
-	async #initialize(): Promise<unknown> {
+	async #initialize(emitter?: EventEmitter): Promise<unknown> {
 		const { prepare } = this.#initializer;
 		const args: unknown[] = [];
 		if (this.parent !== undefined) args.push(await this.parent.#prepare());
 		if (prepare === undefined) return args[0];
 		if (this.managed) args.push({ scope: this.#scope });
+		const started = performance.now();
+		const finish = (status: SharedPreparation["status"]) => {
+			if (emitter && this.#preparationId)
+				void emitter.emit({
+					kind: "shared.prepare",
+					preparationId: this.#preparationId,
+					status,
+					durationMs: performance.now() - started,
+				});
+		};
 		try {
-			return await prepare(...args);
+			const value = await prepare(...args);
+			finish("passed");
+			return value;
 		} catch (error) {
+			finish("failed");
 			const cleanupErrors = await this.#scope.close(cleanupTools());
 			if (cleanupErrors.length === 0) throw error;
 			throw new AggregateError(
 				[error, ...cleanupErrors],
 				"Testmint shared preparation and cleanup failed.",
 			);
+		} finally {
+			this.#settled = true;
+		}
+	}
+
+	async #shared(scope: ResourceScope) {
+		const emitter = scope instanceof CleanupScope ? scope.emitter : undefined;
+		if (!emitter || !this.#initializer.prepare) return this.#prepare();
+
+		this.#preparationId ??= emitter.newPreparationId();
+		const preparationId = this.#preparationId;
+		const mode = this.#settled ? "reuse" : "wait";
+		const started = performance.now();
+		try {
+			return await this.#prepare(emitter);
+		} finally {
+			if (preparationId)
+				void emitter.emit({
+					kind: "shared.use",
+					preparationId,
+					mode,
+					waitMs: mode === "wait" ? performance.now() - started : 0,
+				});
 		}
 	}
 
@@ -473,7 +531,7 @@ class TemplateLifetime {
 		const parent =
 			this.parent === undefined ? [] : [await this.parent.#enter(tools)];
 		tools.signal.throwIfAborted();
-		const shared = await this.#prepare();
+		const shared = await this.#shared(tools.scope);
 		tools.signal.throwIfAborted();
 		const { hooks } = this.#initializer;
 		if (hooks === undefined) return shared;
@@ -547,7 +605,7 @@ function cleanupTools(): CleanupTools {
 class CleanupScope implements ResourceScope {
 	#nextId = 0;
 
-	constructor(private readonly emitter?: EventEmitter) {}
+	constructor(readonly emitter?: EventEmitter) {}
 
 	readonly #releases: Array<{
 		operation: ResourceOperation | undefined;
@@ -678,6 +736,15 @@ class EventEmitter {
 		private readonly context: EventContext | undefined,
 		private readonly nextSequence: (() => number) | undefined,
 	) {}
+
+	newPreparationId() {
+		try {
+			return crypto.randomUUID();
+		} catch {
+			this.#failed = true;
+			return undefined;
+		}
+	}
 
 	emit(event: EventPayload): Promise<void> {
 		const sink = this.sink;

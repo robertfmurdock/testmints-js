@@ -1,6 +1,6 @@
 # JMIN-10 — Trace rollback and disposal through a template hierarchy
 
-[Template lifetime](../../docs/template-design.md) · Builds on [JMIN-4](JMIN-4-shared-costs.md)
+[Template lifetime](../../docs/template-design.md) · Builds on [JMIN-4](../work_completed/JMIN-4-shared-costs.md)
 
 ## Kind
 

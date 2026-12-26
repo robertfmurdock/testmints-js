@@ -103,8 +103,50 @@ wait and after a successful wait. Where the runner exposes an abort signal, an a
 will skip scenario setup when the promise fulfills. Supply a deadline inside the initializer if
 the shared operation itself needs one. Worker termination can interrupt pending work.
 
-Setup reporting measures the attempt's elapsed setup time, including its wait for shared data.
-It does not report a separate preparation event or attribute that wait to repeated sign-ins.
+### How many times did we sign in?
+
+Suppose a member mint signs in once and each scenario takes another 2 ms to open a profile.
+In the [controlled example](../test/shared-costs.test.ts), the first attempt starts a 10 ms
+login. The second joins 4 ms later. The third starts after both finish.
+
+| Attempt | Login |  Wait | Elapsed setup |
+| ------- | ----- | ----: | ------------: |
+| First   | Wait  | 10 ms |         12 ms |
+| Second  | Wait  |  6 ms |          8 ms |
+| Third   | Reuse |  0 ms |          2 ms |
+
+The run has one 10 ms preparation, two waits and one reuse. The waits overlap and are already
+included in setup. Adding them together would overstate the time spent signing in.
+
+With [reporting enabled](../README.md#read-saved-runs-from-node), group uses by preparation ID.
+In this example login is the only shared initializer.
+
+```ts
+import { readRun } from "@continuous-excellence/testmints-js/node";
+
+const run = await readRun(".testmints/run-…");
+if (run.incomplete)
+	throw new Error("Shared preparation records may be missing");
+const uses = run.attempts.flatMap((attempt) => attempt.sharedUses);
+for (const preparation of run.preparations) {
+	const dependents = uses.filter(
+		(use) => use.preparationId === preparation.preparationId,
+	);
+	const waits = dependents.filter((use) => use.mode === "wait");
+	const reuses = dependents.filter((use) => use.mode === "reuse");
+	console.log(preparation, waits.length, reuses.length);
+	for (const wait of waits)
+		console.log(wait.title, wait.attemptId, wait.waitMs);
+}
+```
+
+Each preparation records its producer, outcome and elapsed initializer time. A wait means the
+result was pending, even when the measured interval rounds to zero. Reuse includes cached
+rejections. Separate mint instances get distinct IDs even in one worker. A replacement worker
+prepares again. The events omit shared values. Keep secrets out of titles and error messages.
+Enable reporting before the first use of a mint. If a recording begins after initialization,
+the reader can show reuse but flags the missing preparation as incomplete. Older recordings
+without shared events have empty lists.
 
 ## Template lifecycle
 

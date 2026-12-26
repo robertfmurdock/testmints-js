@@ -21,16 +21,23 @@ interface History {
 
 export type { AttemptResource, ResourceCost } from "./attempt-recording.js";
 
+export type SharedPreparation = Pick<
+	Extract<TestmintEvent, { kind: "shared.prepare" }>,
+	"preparationId" | "producerId" | "status" | "durationMs"
+>;
+
 export interface RunAttempt extends History {
 	producerId: string | undefined;
 	status: PhaseStatus | "incomplete";
 	phases: PhaseEndedEvent[];
 	resources: AttemptResource[];
+	sharedUses: Extract<TestmintEvent, { kind: "shared.use" }>[];
 }
 
 export interface SavedRun {
 	manifest: RunManifest;
 	attempts: RunAttempt[];
+	preparations: SharedPreparation[];
 	testResults: RunnerResultEvent[];
 	diagnostics: string[];
 	incomplete: boolean;
@@ -72,6 +79,24 @@ function decode(
 	switch (event.kind) {
 		case "attempt.start":
 			return event;
+		case "shared.prepare":
+			if (
+				typeof event.preparationId === "string" &&
+				(event.status === "passed" || event.status === "failed") &&
+				Number.isFinite(event.durationMs) &&
+				event.durationMs >= 0
+			)
+				return event;
+			break;
+		case "shared.use":
+			if (
+				typeof event.preparationId === "string" &&
+				(event.mode === "wait" || event.mode === "reuse") &&
+				Number.isFinite(event.waitMs) &&
+				event.waitMs >= 0
+			)
+				return event;
+			break;
 		case "resource.start":
 		case "resource.end":
 			if (
@@ -135,6 +160,7 @@ function summarize(history: History, diagnostics: string[]): RunAttempt {
 		producerId: first?.producerId,
 		phases,
 		resources,
+		sharedUses: events.filter((event) => event.kind === "shared.use"),
 		status,
 	};
 }
@@ -191,9 +217,22 @@ async function* readEvents(
 export async function readRun(directory: string): Promise<SavedRun> {
 	const manifest = await loadManifest(directory);
 	const diagnostics: string[] = [];
+	const preparations = new Map<string, SharedPreparation>();
 	const histories = new Map<string, History>();
 	const testResults: RunnerResultEvent[] = [];
 	for await (const event of readEvents(directory, manifest, diagnostics)) {
+		if (event.kind === "shared.prepare") {
+			const { preparationId, producerId, status, durationMs } = event;
+			if (preparations.has(preparationId))
+				diagnostics.push(`Duplicate shared preparation ${preparationId}`);
+			preparations.set(preparationId, {
+				preparationId,
+				producerId,
+				status,
+				durationMs,
+			});
+			continue;
+		}
 		const { testId, attemptId, title } = event;
 		if (attemptId === undefined) {
 			if (event.kind === "runner.result") testResults.push(event);
@@ -213,6 +252,12 @@ export async function readRun(directory: string): Promise<SavedRun> {
 		summarize(history, diagnostics),
 	);
 	for (const attempt of attempts) {
+		for (const use of attempt.sharedUses) {
+			if (preparations.get(use.preparationId)?.producerId !== use.producerId)
+				diagnostics.push(
+					`Missing shared preparation ${use.preparationId} on producer ${use.producerId} for attempt ${attempt.attemptId}`,
+				);
+		}
 		if (attempt.status === "incomplete")
 			diagnostics.push(
 				`Incomplete attempt ${attempt.attemptId} for ${attempt.testId}`,
@@ -227,5 +272,13 @@ export async function readRun(directory: string): Promise<SavedRun> {
 			? attempts.some((a) => a.status === "failed") ||
 				testResults.some((r) => r.status === "failed")
 			: manifest.verdict !== "passed";
-	return { manifest, attempts, testResults, diagnostics, incomplete, failed };
+	return {
+		manifest,
+		preparations: [...preparations.values()],
+		attempts,
+		testResults,
+		diagnostics,
+		incomplete,
+		failed,
+	};
 }

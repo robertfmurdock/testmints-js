@@ -16,7 +16,7 @@ Start one server through `scope.using()`. Query its startup cost using [JMIN-1](
 
 ## Constraints and acceptance evidence
 
-- Record distinct identities, owner, reportable label, monotonic durations and outcomes. Record `scope.defer()` as cleanup only. Exclude shared scopes until [JMIN-4](../work/JMIN-4-shared-costs.md).
+- Record distinct identities, owner, reportable label, monotonic durations and outcomes. Record `scope.defer()` as cleanup only. Exclude shared scopes until [JMIN-4](JMIN-4-shared-costs.md).
 - Distinguish acquisition failure, release failure and interrupted recording. Missing release evidence cannot establish a leak.
 - Break the sink during a failed assertion and failed cleanup. Preserve the original error, secondary failures and reverse disposal order.
 - Read old artifacts and compare enabled and disabled cost. Document visible labels and invisible external resources. Never capture arguments, credentials or returned objects.

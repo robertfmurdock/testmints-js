@@ -230,8 +230,9 @@ Cleanup runs in reverse registration order. A failed acquisition has no release.
 A deferred callback has only a release. An unknown outcome has no duration, and
 missing shutdown evidence alone cannot establish a leak.
 
-Only attempt scopes are measured. Shared template resources and resources created
-outside the scope are invisible. Older recordings still load with an empty resource
+Only attempt scopes report individual resources. See [shared preparation](docs/template-design.md#how-many-times-did-we-sign-in)
+to separate initializer time from each attempt’s wait. Resources created outside
+the scope are invisible. Older recordings still load with an empty resource
 list, so check that the recording version of Testmints supports resource events
 before interpreting an empty list as zero launches.
 

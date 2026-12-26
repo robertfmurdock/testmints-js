@@ -9,6 +9,7 @@ import type {
 } from "@playwright/test/reporter";
 import { assert, expect, test } from "vitest";
 import type { TestmintEvent } from "../src/index.js";
+import { readRun } from "../src/node.js";
 import { readManifest } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
@@ -83,6 +84,38 @@ test(
 			expect(
 				events.find((event) => event.testId === following.id)?.producerId,
 			).toBe(retry.producerId);
+			const run = await readRun(await onlyRun(directory));
+			const markup = nativeScenario(
+				report,
+				"a page fixture renders shared template markup",
+			);
+			const markupUse = run.attempts.find((a) => a.testId === markup.id)
+				?.sharedUses[0];
+			const retryUse = run.attempts.find((a) => a.attemptId === retry.attemptId)
+				?.sharedUses[0];
+			assert(markupUse && retryUse);
+			expect(markupUse.mode).toBe("wait");
+			expect(retryUse.mode).toBe("wait");
+			expect(markupUse.preparationId).not.toBe(retryUse.preparationId);
+			for (const { preparationId, producerId } of [markupUse, retryUse]) {
+				expect(run.preparations).toContainEqual(
+					expect.objectContaining({
+						preparationId,
+						producerId,
+						status: "passed",
+					}),
+				);
+			}
+			expect(
+				run.attempts.find((a) => a.attemptId === first.attemptId)?.sharedUses,
+			).toMatchObject([
+				{ mode: "reuse", preparationId: markupUse.preparationId },
+			]);
+			expect(
+				run.attempts.find((a) => a.testId === following.id)?.sharedUses,
+			).toMatchObject([
+				{ mode: "reuse", preparationId: retryUse.preparationId },
+			]);
 			expectContinuousSequences(events);
 		},
 	}),
