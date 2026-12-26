@@ -3,6 +3,7 @@ import {
 	mkdir,
 	readdir,
 	readFile,
+	stat,
 	writeFile,
 } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -116,6 +117,8 @@ export async function startManifest(context: ReportingContext): Promise<void> {
 	});
 }
 
+// Known limit: a worker stream deleted before discovery can leave no evidence of its loss.
+// Detecting that would require workers to register streams outside the events directory.
 async function recordedFiles(directory: string) {
 	let unreadable = false;
 	const producerFiles: string[] = [];
@@ -196,21 +199,44 @@ function runnerError(error: unknown): { name: string; message: string } {
 	return { name: "Error", message: String(error) };
 }
 
-export async function appendRunnerResult(
-	context: ReportingContext,
-	result: Omit<
-		RunnerResultEvent,
-		"v" | "kind" | "runId" | "timestamp" | "error"
-	> & { error?: unknown },
-): Promise<void> {
-	const file = resolve(runDirectory(context), "events", "runner.ndjson");
-	await mkdir(resolve(file, ".."), { recursive: true });
-	await appendFile(
-		file,
-		`${JSON.stringify({
+type RunnerResult = Omit<
+	RunnerResultEvent,
+	"v" | "kind" | "runId" | "timestamp" | "error"
+> & { error?: unknown };
+
+/** One reporter owns the runner stream and the final verdict for a run. */
+export class RunRecording {
+	readonly #file: string;
+	#writtenBytes = 0;
+	#incomplete = false;
+
+	constructor(private readonly context: ReportingContext) {
+		this.#file = resolve(runDirectory(context), "events", "runner.ndjson");
+	}
+
+	async start() {
+		this.#writtenBytes = 0;
+		this.#incomplete = false;
+		try {
+			await startManifest(this.context);
+		} catch (error) {
+			this.markIncomplete();
+			console.error(
+				"Testmints reporting could not start the run manifest.",
+				error,
+			);
+		}
+	}
+
+	markIncomplete() {
+		this.#incomplete = true;
+	}
+
+	async append(result: RunnerResult) {
+		const event: RunnerResultEvent = {
 			v: 1,
 			kind: "runner.result",
-			runId: context.runId,
+			runId: this.context.runId,
 			testId: result.testId,
 			...(result.attemptId && { attemptId: result.attemptId }),
 			title: result.title,
@@ -219,7 +245,31 @@ export async function appendRunnerResult(
 			...(result.error === undefined
 				? {}
 				: { error: runnerError(result.error) }),
-		} satisfies RunnerResultEvent)}\n`,
-		"utf8",
-	);
+		};
+		const line = `${JSON.stringify(event)}\n`;
+		await mkdir(resolve(this.#file, ".."), { recursive: true });
+		await appendFile(this.#file, line);
+		this.#writtenBytes += Buffer.byteLength(line);
+	}
+
+	// A later append can recreate a missing stream without restoring earlier results.
+	// Known limit: size alone cannot detect replacement with equally long or longer content.
+	async #missingResults() {
+		if (this.#writtenBytes === 0) return false;
+		try {
+			const file = await stat(this.#file);
+			return !file.isFile() || file.size < this.#writtenBytes;
+		} catch {
+			return true;
+		}
+	}
+
+	async finish(verdict: NonNullable<RunManifest["verdict"]>) {
+		if (await this.#missingResults()) this.markIncomplete();
+		await completeManifest(
+			this.context,
+			this.#incomplete ? "incomplete" : "complete",
+			verdict,
+		);
+	}
 }

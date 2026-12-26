@@ -1,36 +1,20 @@
 import type { Reporter, TestCase } from "vitest/node";
-import {
-	appendRunnerResult,
-	completeManifest,
-	type ReportingContext,
-	startManifest,
-} from "./reporting.js";
+import { type ReportingContext, RunRecording } from "./reporting.js";
 
 export class TestmintsReporter implements Reporter {
-	#incomplete = false;
-
-	constructor(private readonly context: ReportingContext) {}
-
-	async onTestRunStart(): Promise<void> {
-		try {
-			await startManifest(this.context);
-		} catch (error) {
-			this.#incomplete = true;
-			console.error(
-				"Testmints reporting could not create its artifact directory.",
-				error,
-			);
-		}
+	readonly #recording: RunRecording;
+	constructor(context: ReportingContext) {
+		this.#recording = new RunRecording(context);
 	}
 
-	async onTestRunEnd(
+	onTestRunStart() {
+		return this.#recording.start();
+	}
+
+	onTestRunEnd(
 		...[, , reason]: Parameters<NonNullable<Reporter["onTestRunEnd"]>>
-	): Promise<void> {
-		await completeManifest(
-			this.context,
-			this.#incomplete ? "incomplete" : "complete",
-			reason,
-		);
+	) {
+		return this.#recording.finish(reason);
 	}
 
 	async onTestCaseResult(
@@ -46,7 +30,7 @@ export class TestmintsReporter implements Reporter {
 		)
 			return;
 		try {
-			await appendRunnerResult(this.context, {
+			await this.#recording.append({
 				testId: testCase.id,
 				title: `${testCase.module.relativeModuleId} > ${testCase.fullName}`,
 				status: result.state,
@@ -57,7 +41,7 @@ export class TestmintsReporter implements Reporter {
 					: { error: result.errors[0] }),
 			});
 		} catch (error) {
-			this.#incomplete = true;
+			this.#recording.markIncomplete();
 			console.error(
 				"Testmints reporting could not record a Vitest outcome.",
 				error,

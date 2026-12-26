@@ -319,7 +319,7 @@ test(
 				failureFiles: [],
 			});
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
-				"Testmints reporting could not create its artifact directory.",
+				"Testmints reporting could not start the run manifest.",
 				expect.any(Error),
 			);
 		},

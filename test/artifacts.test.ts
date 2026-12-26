@@ -4,11 +4,11 @@ import { threadId } from "node:worker_threads";
 import { expect, test } from "vitest";
 import type { ResourceScope } from "../src/index.js";
 import {
-	appendRunnerResult,
 	completeManifest,
 	NdjsonEventSink,
 	ProducerFailures,
 	type ReportingContext,
+	RunRecording,
 	readManifest,
 	startManifest,
 } from "../src/reporting.js";
@@ -124,21 +124,21 @@ test(
 test(
 	"runner results keep error names and messages and stringify values without a message",
 	mint({
-		setup: ({ scope }) => startedRun(scope),
-		exercise: async ({ context }) => {
-			await appendRunnerResult(context, {
+		setup: ({ scope }) => startedRecording(scope),
+		exercise: async ({ recording }) => {
+			await recording.append({
 				testId: "test-1",
 				title: "report.test.ts > validates the invoice",
 				status: "failed",
 				error: new TypeError("invoice total is missing"),
 			});
-			await appendRunnerResult(context, {
+			await recording.append({
 				testId: "test-2",
 				title: "report.test.ts > closes the invoice",
 				status: "failed",
 				error: { code: 42, detail: "invoice missing" },
 			});
-			await appendRunnerResult(context, {
+			await recording.append({
 				testId: "test-3",
 				title: "report.test.ts > sends the invoice",
 				status: "failed",
@@ -176,20 +176,20 @@ test(
 );
 
 test(
-	"a runner result still saves after its events directory is removed",
+	"recreating an empty events directory before the first result keeps the recording complete",
 	mint({
 		setup: async ({ scope }) => {
-			const run = await startedRun(scope);
+			const run = await startedRecording(scope);
 			await rm(run.events, { recursive: true });
 			return run;
 		},
-		exercise: async ({ context }) => {
-			await appendRunnerResult(context, {
+		exercise: async ({ recording }) => {
+			await recording.append({
 				testId: "test-1",
 				title: "report.test.ts > downloads the invoice",
 				status: "passed",
 			});
-			await completeManifest(context, "complete", "passed");
+			await recording.finish("passed");
 		},
 		verify: async (_, { directory }) => {
 			const manifest = await readManifest(directory);
@@ -206,6 +206,41 @@ test(
 				verdict: "passed",
 				producerFiles: [],
 				failureFiles: [],
+			});
+		},
+	}),
+);
+
+test(
+	"after losing an earlier result, saving the next one leaves the recording incomplete",
+	mint({
+		setup: async ({ scope }) => {
+			const run = await startedRecording(scope);
+			await run.recording.append({
+				testId: "opened",
+				title: "opens the invoice",
+				status: "passed",
+			});
+			const saved = await runnerResults(run.directory);
+			await rm(run.events, { recursive: true });
+			return { ...run, saved };
+		},
+		exercise: async ({ recording }) => {
+			await recording.append({
+				testId: "downloaded",
+				title: "downloads the invoice",
+				status: "passed",
+			});
+			await recording.finish("passed");
+		},
+		verify: async (_, { directory, saved }) => {
+			expect(saved).toMatchObject([{ testId: "opened" }]);
+			expect(await runnerResults(directory)).toMatchObject([
+				{ testId: "downloaded", status: "passed" },
+			]);
+			expect(await readManifest(directory)).toMatchObject({
+				status: "incomplete",
+				verdict: "passed",
 			});
 		},
 	}),
@@ -564,6 +599,16 @@ function runFiles(outputDir: string, runId: string) {
 	const context = { outputDir, runId };
 	const directory = resolve(outputDir, runId);
 	return { context, directory, events: resolve(directory, "events") };
+}
+
+async function startedRecording(scope: ResourceScope) {
+	const run = runFiles(
+		await temporaryDirectory(scope, "recordings"),
+		"invoices",
+	);
+	const recording = new RunRecording(run.context);
+	await recording.start();
+	return { ...run, recording };
 }
 
 async function startedRun(scope: ResourceScope) {

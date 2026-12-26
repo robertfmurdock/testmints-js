@@ -48,3 +48,17 @@ can fail independently. The manifest preserves the runner verdict and identifies
   either marker location lost its filename. Restored all four faults. Build, diff check and
   all 146 tests passed. A reader also flagged recovery after losing a saved result and the
   diagnostic for an initial manifest write failure for follow-up.
+- Fourth pass — Reproduced the false complete status by saving a result, deleting the events
+  directory and saving another result. Both reporters now use RunRecording. It compares the
+  runner file size at completion with the bytes successfully appended during this run. Losing
+  the first result now leaves the second readable and the manifest incomplete. Losing an empty
+  directory before the first result still permits a complete run. The initial manifest error
+  now identifies the operation that failed even when the directory already exists.
+- Reproduced a separate limit with a real worker event and no prior runner result. Removing
+  the entire events directory before the reporter observes the stream can erase the only
+  evidence it existed. Left cross-process registration out of this refactor to keep the artifact
+  format unchanged. Documented this at discovery in [reporting.ts](../../src/reporting.ts).
+- The overlap example still takes the most effort to read. Keeping the two runs interleaved
+  lets a reader see why starting or finishing one must leave the other’s diagnostic alone.
+  The other marker variations can be read independently in [artifacts.test.ts](../../test/artifacts.test.ts).
+- Final verification passed with `npm run build`, `git diff --check` and `npm run check` (147 tests across 11 files).

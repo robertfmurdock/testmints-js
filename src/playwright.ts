@@ -26,11 +26,9 @@ import {
 	validateDefinition,
 } from "./core.js";
 import {
-	appendRunnerResult,
-	completeManifest,
 	NdjsonEventSink,
 	type ReportingContext,
-	startManifest,
+	RunRecording,
 } from "./reporting.js";
 
 const attachmentName = "testmints-events.ndjson";
@@ -160,7 +158,7 @@ function attachment(result: TestResult) {
 
 /** Aggregate attached phase streams into local Testmints artifacts. */
 export class TestmintsPlaywrightReporter implements Reporter {
-	#incomplete = false;
+	readonly #recording: RunRecording;
 	#pendingResults = Promise.resolve();
 	readonly #context: ReportingContext;
 	readonly #sink: NdjsonEventSink;
@@ -170,19 +168,12 @@ export class TestmintsPlaywrightReporter implements Reporter {
 			outputDir: options.outputDir ?? ".testmints",
 			runId: `run-${new Date().toISOString().replaceAll(":", "-")}-${id()}`,
 		};
+		this.#recording = new RunRecording(this.#context);
 		this.#sink = new NdjsonEventSink(this.#context);
 	}
 
-	async onBegin(): Promise<void> {
-		try {
-			await startManifest(this.#context);
-		} catch (error) {
-			this.#incomplete = true;
-			console.error(
-				"Testmints reporting could not create its artifact directory.",
-				error,
-			);
-		}
+	onBegin() {
+		return this.#recording.start();
 	}
 
 	onTestEnd(testCase: TestCase, result: TestResult): Promise<void> {
@@ -198,7 +189,7 @@ export class TestmintsPlaywrightReporter implements Reporter {
 		result: TestResult,
 	): Promise<void> {
 		if (result.status === "timedOut" || result.status === "interrupted") {
-			this.#incomplete = true;
+			this.#recording.markIncomplete();
 		}
 		try {
 			const attemptId = `${testCase.id}-${result.retry}`;
@@ -220,7 +211,7 @@ export class TestmintsPlaywrightReporter implements Reporter {
 					} as Parameters<EventSink["emit"]>[0]);
 				}
 			}
-			await appendRunnerResult(this.#context, {
+			await this.#recording.append({
 				attemptId,
 				testId: testCase.id,
 				title: title(testCase),
@@ -233,7 +224,7 @@ export class TestmintsPlaywrightReporter implements Reporter {
 				...(result.error === undefined ? {} : { error: result.error }),
 			});
 		} catch (error) {
-			this.#incomplete = true;
+			this.#recording.markIncomplete();
 			console.error(
 				"Testmints reporting could not record a Playwright outcome.",
 				error,
@@ -243,11 +234,7 @@ export class TestmintsPlaywrightReporter implements Reporter {
 
 	async onEnd(result: FullResult): Promise<void> {
 		await this.#pendingResults;
-		await completeManifest(
-			this.#context,
-			this.#incomplete ? "incomplete" : "complete",
-			result.status,
-		);
+		await this.#recording.finish(result.status);
 	}
 }
 
