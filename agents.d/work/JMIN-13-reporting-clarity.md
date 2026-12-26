@@ -41,3 +41,10 @@ can fail independently. The manifest preserves the runner verdict and identifies
   Letting a pending result through produced an extra row. A fresh reader suggested forcing
   incomplete runs to report a passing verdict. That fault passed until the blocked-result
   example used a failed test. Both faults were removed. Build, diff check and all 144 tests passed.
+- Third pass — Split artifact examples from Vitest and inspector examples. Manifest tests
+  arrange files directly. The marker retry test exercises ProducerFailures with two distinct
+  errors. Kept the overlap scenario across sinks and manifests because it checks both lifetimes.
+  A global reset logged three times, permanent suppression logged only once, and ignoring
+  either marker location lost its filename. Restored all four faults. Build, diff check and
+  all 146 tests passed. A reader also flagged recovery after losing a saved result and the
+  diagnostic for an initial manifest write failure for follow-up.

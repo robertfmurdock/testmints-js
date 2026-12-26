@@ -43,7 +43,7 @@ function runDirectory(context: ReportingContext) {
 }
 
 // Vitest creates a sink per attempt. All sinks writing the same stream share its first failure.
-class ProducerFailures {
+export class ProducerFailures {
 	readonly #reported = new Set<string>();
 
 	reset(directory: string) {
