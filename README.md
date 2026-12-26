@@ -192,6 +192,54 @@ and recognize an interrupted attempt. The [ranking example](https://github.com/r
 sorts passing attempts by verification time, fastest first. It refuses incomplete runs and
 excludes tests with an unattributed failure.
 
+### How often did tests start a server?
+
+Suppose your app has a dashboard where members download reports. To test a
+download in a browser, you start a local dashboard server during setup. Your
+test helper `launchDashboard` starts the server and returns an object with a
+`close()` method.
+
+With reporting enabled, `await scope.using("dashboard", launchDashboard, d => d.close())`
+records startup and shutdown separately. Use the `run` from `readRun` above to count
+successful launches per attempt and see how long each server took to stop.
+
+```ts
+if (run.incomplete) throw new Error("Resource counts may be incomplete");
+for (const attempt of run.attempts) {
+	const dashboards = attempt.resources.filter(
+		(resource) =>
+			resource.label === "dashboard" &&
+			resource.acquisition?.status === "passed",
+	);
+	console.log(attempt.title, attempt.attemptId, dashboards.length);
+	for (const { resourceId, acquisition, release } of dashboards) {
+		console.log(
+			resourceId,
+			acquisition?.durationMs,
+			release?.status,
+			release?.durationMs,
+		);
+	}
+}
+```
+
+Resource IDs are local to the attempt. Labels can repeat. Overlapping acquisitions
+can finish in either order, so their elapsed times can add up to more than setup.
+Follow `resource.start` and `resource.end` in `attempt.events` for execution order.
+Cleanup runs in reverse registration order. A failed acquisition has no release.
+A deferred callback has only a release. An unknown outcome has no duration, and
+missing shutdown evidence alone cannot establish a leak.
+
+Only attempt scopes are measured. Shared template resources and resources created
+outside the scope are invisible. Older recordings still load with an empty resource
+list, so check that the recording version of Testmints supports resource events
+before interpreting an empty list as zero launches.
+
+**Labels are visible in saved reports.** Use stable names without credentials.
+Resource events omit callback arguments, return values and error details. Keep
+secrets out of test titles and thrown messages too, as phase and runner failures
+can include them.
+
 ### Did setup get cheaper?
 
 A wait removed from setup saves time. A wait moved into exercise only looks like a saving if

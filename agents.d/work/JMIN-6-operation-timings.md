@@ -18,7 +18,7 @@ A refresh scenario loads a board in setup. A navigation scenario loads it in exe
 
 - Run equivalent Vitest and Playwright scenarios. Keep the action visible, preserve synchronous return types, thrown errors and rejections, and invoke the callback exactly once.
 - Distinguish repeated labels and nested or concurrent calls. Explain inclusive time and overlap. Never infer parentage across workers from timestamps.
-- Use explicit labels only. Exclude arguments and results. Avoid double-counting [scoped resources](JMIN-3-resource-costs.md).
+- Use explicit labels only. Exclude arguments and results. Avoid double-counting [scoped resources](../work_completed/JMIN-3-resource-costs.md).
 - Count actual navigations independently. A wrapper that calls the helper twice but emits one timing must fail the example. Compile the synchronous and asynchronous call sites.
 
 ## Plan

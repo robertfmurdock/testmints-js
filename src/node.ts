@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import {
+	type AttemptResource,
+	summarizeRecording,
+} from "./attempt-recording.js";
 import type { PhaseEndedEvent, PhaseStatus, TestmintEvent } from "./core.js";
 import {
 	type RunManifest,
@@ -15,10 +19,13 @@ interface History {
 	results: RunnerResultEvent[];
 }
 
+export type { AttemptResource, ResourceCost } from "./attempt-recording.js";
+
 export interface RunAttempt extends History {
 	producerId: string | undefined;
 	status: PhaseStatus | "incomplete";
 	phases: PhaseEndedEvent[];
+	resources: AttemptResource[];
 }
 
 export interface SavedRun {
@@ -65,6 +72,22 @@ function decode(
 	switch (event.kind) {
 		case "attempt.start":
 			return event;
+		case "resource.start":
+		case "resource.end":
+			if (
+				!Number.isSafeInteger(event.resourceId) ||
+				typeof event.label !== "string" ||
+				!["acquire", "release", "defer"].includes(event.operation)
+			)
+				break;
+			if (
+				event.kind === "resource.start" ||
+				((event.status === "passed" || event.status === "failed") &&
+					Number.isFinite(event.durationMs) &&
+					event.durationMs >= 0)
+			)
+				return event;
+			break;
 		case "attempt.end":
 			if (event.status === "passed" || event.status === "failed") return event;
 			break;
@@ -84,9 +107,14 @@ function decode(
 	throw new Error("Invalid event");
 }
 
-function summarize(history: History): RunAttempt {
+function summarize(history: History, diagnostics: string[]): RunAttempt {
 	const { events, results } = history;
 	events.sort((a, b) => a.seq - b.seq);
+	const { resources, incomplete } = summarizeRecording(events);
+	if (incomplete)
+		diagnostics.push(
+			`Incomplete recording for attempt ${history.attemptId} of ${history.testId}`,
+		);
 	const first = events[0];
 	const last = events.at(-1);
 	const phases = events.filter((event) => event.kind === "phase.end");
@@ -102,7 +130,13 @@ function summarize(history: History): RunAttempt {
 		results.some((result) => result.status === "failed")
 	)
 		status = "failed";
-	return { ...history, producerId: first?.producerId, phases, status };
+	return {
+		...history,
+		producerId: first?.producerId,
+		phases,
+		resources,
+		status,
+	};
 }
 
 async function loadManifest(directory: string) {
@@ -175,7 +209,9 @@ export async function readRun(directory: string): Promise<SavedRun> {
 		if (event.kind === "runner.result") history.results.push(event);
 		else history.events.push(event);
 	}
-	const attempts = Array.from(histories.values(), summarize);
+	const attempts = Array.from(histories.values(), (history) =>
+		summarize(history, diagnostics),
+	);
 	for (const attempt of attempts) {
 		if (attempt.status === "incomplete")
 			diagnostics.push(

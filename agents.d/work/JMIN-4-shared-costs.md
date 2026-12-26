@@ -1,6 +1,6 @@
 # JMIN-4 — Distinguish shared preparation from waiting in setup
 
-[Template lifetime](../../docs/template-design.md) · Builds on [JMIN-3](JMIN-3-resource-costs.md)
+[Template lifetime](../../docs/template-design.md) · Builds on [JMIN-3](../work_completed/JMIN-3-resource-costs.md)
 
 ## Kind
 

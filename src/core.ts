@@ -29,6 +29,7 @@ export interface AttemptStartedEvent extends EventBase {
 
 export interface AttemptEndedEvent extends EventBase {
 	kind: "attempt.end";
+	reportingFailed?: true;
 	status: Exclude<PhaseStatus, "skipped">;
 	error?: EventError;
 }
@@ -47,10 +48,33 @@ export interface PhaseEndedEvent extends EventBase {
 	error?: EventError;
 }
 
-export type TestmintEvent =
-	AttemptStartedEvent | AttemptEndedEvent | PhaseStartedEvent | PhaseEndedEvent;
+interface ResourceOperation {
+	resourceId: number;
+	label: string;
+	operation: "acquire" | "release" | "defer";
+}
 
-type EventPayload =
+interface ResourceStartedEvent extends EventBase, ResourceOperation {
+	kind: "resource.start";
+}
+
+interface ResourceEndedEvent extends EventBase, ResourceOperation {
+	kind: "resource.end";
+	status: "passed" | "failed";
+	durationMs: number;
+}
+
+export type TestmintEvent =
+	| ResourceStartedEvent
+	| ResourceEndedEvent
+	| AttemptStartedEvent
+	| AttemptEndedEvent
+	| PhaseStartedEvent
+	| PhaseEndedEvent;
+
+export type EventPayload =
+	| Omit<ResourceStartedEvent, keyof EventBase>
+	| Omit<ResourceEndedEvent, keyof EventBase>
 	| Omit<AttemptStartedEvent, keyof EventBase>
 	| Omit<AttemptEndedEvent, keyof EventBase>
 	| Omit<PhaseStartedEvent, keyof EventBase>
@@ -521,8 +545,12 @@ function cleanupTools(): CleanupTools {
 }
 
 class CleanupScope implements ResourceScope {
+	#nextId = 0;
+
+	constructor(private readonly emitter?: EventEmitter) {}
+
 	readonly #releases: Array<{
-		name: string;
+		operation: ResourceOperation | undefined;
 		release: (tools: CleanupTools) => Awaitable<unknown>;
 	}> = [];
 	readonly #pending = new Set<Promise<unknown>>();
@@ -534,15 +562,27 @@ class CleanupScope implements ResourceScope {
 		release: (resource: T, tools: CleanupTools) => Awaitable<unknown>,
 	): Promise<T> {
 		this.assertOpen();
+		const operation = this.operation(name, "acquire");
+		let startedAt = 0;
 		const pending = Promise.resolve()
-			.then(acquire)
-			.then((resource) => {
-				this.#releases.push({
-					name,
-					release: (tools) => release(resource, tools),
-				});
-				return resource;
-			});
+			.then(() => {
+				startedAt = this.start(operation);
+				return acquire();
+			})
+			.then(
+				(resource) => {
+					this.#releases.push({
+						operation: operation && { ...operation, operation: "release" },
+						release: (tools) => release(resource, tools),
+					});
+					this.end(operation, startedAt, "passed");
+					return resource;
+				},
+				(error) => {
+					this.end(operation, startedAt, "failed");
+					throw error;
+				},
+			);
 		this.#pending.add(pending);
 		void pending
 			.finally(() => this.#pending.delete(pending))
@@ -555,7 +595,7 @@ class CleanupScope implements ResourceScope {
 		release: (tools: CleanupTools) => Awaitable<unknown>,
 	): void {
 		this.assertOpen();
-		this.#releases.push({ name, release });
+		this.#releases.push({ operation: this.operation(name, "defer"), release });
 	}
 
 	async close(tools: CleanupTools): Promise<unknown[]> {
@@ -564,13 +604,45 @@ class CleanupScope implements ResourceScope {
 		await Promise.allSettled([...this.#pending]);
 		const errors: unknown[] = [];
 		for (const registration of [...this.#releases].reverse()) {
+			const startedAt = this.start(registration.operation);
 			try {
 				await registration.release(tools);
+				this.end(registration.operation, startedAt, "passed");
 			} catch (error) {
+				this.end(registration.operation, startedAt, "failed");
 				errors.push(error);
 			}
 		}
 		return errors;
+	}
+
+	private operation(label: string, operation: ResourceOperation["operation"]) {
+		if (!this.emitter) return undefined;
+		return {
+			resourceId: ++this.#nextId,
+			label: typeof label === "string" ? label : "",
+			operation,
+		};
+	}
+
+	private start(operation: ResourceOperation | undefined) {
+		if (!operation) return 0;
+		void this.emitter?.emit({ kind: "resource.start", ...operation });
+		return performance.now();
+	}
+
+	private end(
+		operation: ResourceOperation | undefined,
+		startedAt: number,
+		status: "passed" | "failed",
+	) {
+		if (operation)
+			void this.emitter?.emit({
+				kind: "resource.end",
+				...operation,
+				status,
+				durationMs: performance.now() - startedAt,
+			});
 	}
 
 	private assertOpen(): void {
@@ -598,6 +670,8 @@ function eventError(error: unknown): EventError {
 
 class EventEmitter {
 	#sequence = 0;
+	#pending = Promise.resolve();
+	#failed = false;
 
 	constructor(
 		private readonly sink: EventSink | undefined,
@@ -605,8 +679,9 @@ class EventEmitter {
 		private readonly nextSequence: (() => number) | undefined,
 	) {}
 
-	async emit(event: EventPayload): Promise<void> {
-		if (!this.sink) return;
+	emit(event: EventPayload): Promise<void> {
+		const sink = this.sink;
+		if (!sink) return this.#pending;
 		try {
 			const complete: TestmintEvent = {
 				...(this.context ?? {
@@ -621,10 +696,20 @@ class EventEmitter {
 				seq: this.nextSequence?.() ?? this.#sequence++,
 				timestamp: new Date().toISOString(),
 			} as TestmintEvent;
-			await this.sink.emit(complete);
+			// Serialize writes without making acquisition or disposal wait on a sink.
+			this.#pending = this.#pending.then(async () => {
+				if (complete.kind === "attempt.end" && this.#failed)
+					complete.reportingFailed = true;
+				try {
+					await sink.emit(complete);
+				} catch {
+					this.#failed = true;
+				}
+			});
 		} catch {
-			// Instrumentation is not allowed to affect test behavior in this slice.
+			this.#failed = true;
 		}
+		return this.#pending;
 	}
 }
 
@@ -677,12 +762,12 @@ export async function executeDefinition<Input, Output>(
 	definition: ValidatedDefinition<Input, Output>,
 	options: ExecuteOptions = {},
 ): Promise<void> {
-	const scope = new CleanupScope();
 	const emitter = new EventEmitter(
 		options.sink,
 		options.eventContext,
 		options.nextEventSequence,
 	);
+	const scope = new CleanupScope(options.sink ? emitter : undefined);
 	const signal = options.signal ?? new AbortController().signal;
 	const setupTools: SetupTools = { signal, scope };
 	const exerciseTools: ExerciseTools = { signal, scope };
