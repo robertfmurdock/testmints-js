@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { afterEach, assert, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { summarizeRecording } from "../src/attempt-recording.js";
 import {
 	executeDefinition,
@@ -19,25 +19,18 @@ function recordingSink() {
 	};
 }
 
-function manualClock() {
-	let now = Math.ceil(performance.now());
-	vi.spyOn(performance, "now").mockImplementation(() => now);
-	return {
-		advance(ms: number) {
-			now += ms;
-		},
-	};
-}
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+});
 
 afterEach(() => {
-	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 test(
 	"a failed launch costs time but only the deferred log cleanup runs",
 	mint({
 		setup: () => {
-			const clock = manualClock();
 			const offline = new Error("offline");
 			const logs = ["startup.log"];
 			const closeDashboard = vi.fn();
@@ -46,12 +39,12 @@ test(
 					scope.defer("remove logs", async () => {
 						await setImmediate();
 						logs.pop();
-						clock.advance(5);
+						vi.advanceTimersByTime(5);
 					});
 					return scope.using(
 						"dashboard",
 						() => {
-							clock.advance(4);
+							vi.advanceTimersByTime(4);
 							throw offline;
 						},
 						closeDashboard,
@@ -158,47 +151,44 @@ test(
 );
 
 function overlappingDashboards() {
-	const clock = manualClock();
-	const a = { startupMs: 11, shutdownMs: 7 };
-	const b = { startupMs: 2, shutdownMs: 3 };
+	const a = { name: "A", startupMs: 11, shutdownMs: 7 };
+	const b = { name: "B", startupMs: 2, shutdownMs: 3 };
 	const verification = new Error("wrong dashboard");
 	const shutdown = new Error("A failed to close");
-	const releases: string[] = [];
-	let finishA = () => {};
-	const pendingA = new Promise<string>((resolve) => {
-		finishA = () => resolve("A");
-	});
+	const calls: string[] = [];
 
-	function startB() {
-		clock.advance(b.startupMs);
-		return "B";
+	function launch(server: typeof a) {
+		return new Promise<typeof a>((ready) =>
+			setTimeout(() => ready(server), server.startupMs),
+		);
 	}
 
-	function closeA(server: string) {
-		releases.push(server);
-		clock.advance(a.shutdownMs);
-		throw shutdown;
-	}
-
-	function closeB(server: string) {
-		releases.push(server);
-		clock.advance(b.shutdownMs);
+	async function close(server: typeof a) {
+		calls.push(`start closing ${server.name}`);
+		await vi.advanceTimersByTimeAsync(server.shutdownMs);
+		if (server === a) {
+			calls.push("A failed to close");
+			throw shutdown;
+		}
+		calls.push(`closed ${server.name}`);
 	}
 
 	const scenario = validateDefinition({
 		setup: async ({ scope }) => {
-			const launchingA = scope.using("dashboard", () => pendingA, closeA);
-			await scope.using("dashboard", startB, closeB);
-			clock.advance(a.startupMs - b.startupMs);
-			finishA();
-			return launchingA;
+			const launching = Promise.all([
+				scope.using("dashboard", () => launch(a), close),
+				scope.using("dashboard", () => launch(b), close),
+			]);
+			await vi.runAllTimersAsync();
+			return launching;
 		},
-		exercise: (server) => server,
+		exercise: (servers) => servers,
 		verify: () => {
+			calls.push("verify");
 			throw verification;
 		},
 	});
-	return { scenario, verification, shutdown, releases, a, b };
+	return { scenario, verification, shutdown, calls, a, b };
 }
 
 function dashboardCosts({ a, b }: ReturnType<typeof overlappingDashboards>) {
@@ -216,7 +206,7 @@ function dashboardCosts({ a, b }: ReturnType<typeof overlappingDashboards>) {
 	];
 }
 
-function expectFailedAttempt(
+function expectVerificationAndShutdownErrors(
 	error: unknown,
 	attempt: ReturnType<typeof overlappingDashboards>,
 ) {
@@ -224,17 +214,25 @@ function expectFailedAttempt(
 	expect(error.errors).toHaveLength(2);
 	expect(error.errors[0]).toBe(attempt.verification);
 	expect(error.errors[1]).toBe(attempt.shutdown);
-	expect(attempt.releases).toEqual(["A", "B"]);
 }
 
+const verificationThenCleanup = [
+	"verify",
+	"start closing A",
+	"A failed to close",
+	"start closing B",
+	"closed B",
+] as const;
+
 test(
-	"when B finishes starting first, A closes first even after verification fails",
+	"A starts first and is ready last, so cleanup closes A then B after verification fails",
 	mint({
 		setup: () => ({ ...overlappingDashboards(), sink: recordingSink() }),
 		exercise: ({ scenario, sink }) =>
 			captureOutcome(() => executeDefinition(scenario, { sink })),
 		verify: (outcome, attempt) => {
-			expectFailedAttempt(failureOf(outcome), attempt);
+			expect(attempt.calls).toEqual(verificationThenCleanup);
+			expectVerificationAndShutdownErrors(failureOf(outcome), attempt);
 			const { events } = attempt.sink;
 			const { resources, incomplete } = summarizeRecording(events);
 			expect(incomplete).toBe(false);
@@ -261,8 +259,10 @@ test(
 		setup: overlappingDashboards,
 		exercise: ({ scenario }) =>
 			captureOutcome(() => executeDefinition(scenario)),
-		verify: (outcome, attempt) =>
-			expectFailedAttempt(failureOf(outcome), attempt),
+		verify: (outcome, attempt) => {
+			expect(attempt.calls).toEqual(verificationThenCleanup);
+			expectVerificationAndShutdownErrors(failureOf(outcome), attempt);
+		},
 	}),
 );
 
@@ -297,7 +297,8 @@ for (const { loss, reject, expectedEnds, expectedCosts } of [
 			exercise: ({ scenario, sink }) =>
 				captureOutcome(() => executeDefinition(scenario, { sink })),
 			verify: (outcome, attempt) => {
-				expectFailedAttempt(failureOf(outcome), attempt);
+				expect(attempt.calls).toEqual(verificationThenCleanup);
+				expectVerificationAndShutdownErrors(failureOf(outcome), attempt);
 				const { events } = attempt.recording;
 				const completed = events.filter(
 					(event) => event.kind === "resource.end",
