@@ -1,30 +1,49 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import type {
 	JSONReport,
 	JSONReportSpec,
 	JSONReportSuite,
 } from "@playwright/test/reporter";
 import { assert, expect, test } from "vitest";
-import type { TestmintEvent } from "../src/index.js";
-import { readRun } from "../src/node.js";
+import { readRun, type SavedRun } from "../src/node.js";
 import { readManifest } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
 import { captureInspector } from "./capture-inspector.js";
 import { captureOutcome, failureOf } from "./capture-outcome.js";
+import type { MarkupTest } from "./playwright.markup.spec.js";
 import {
 	onlyRun,
 	playwrightRetry,
 	recordingIn,
 	runnerResults,
 } from "./saved-runs.js";
+import { expectFreshPreparation, expectReuse } from "./shared-preparation.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
 const run = promisify(execFile);
 
 function runPlaywright(directory: string, config: string, ...args: string[]) {
+	return launchPlaywright(directory, config, args, {});
+}
+
+function runSharedMarkupSuite(directory: string, pages: MarkupTest[]) {
+	return launchPlaywright(
+		directory,
+		primarySuite,
+		["playwright.markup.spec.ts"],
+		{ MARKUP_TESTS: JSON.stringify(pages) },
+	);
+}
+
+function launchPlaywright(
+	directory: string,
+	config: string,
+	args: string[],
+	env: Record<string, string>,
+) {
 	return run(
 		process.execPath,
 		[
@@ -36,91 +55,96 @@ function runPlaywright(directory: string, config: string, ...args: string[]) {
 			resolve(directory, "results"),
 			...args,
 		],
-		{ env: { ...process.env, TESTMINTS_PLAYWRIGHT_OUTPUT: directory } },
+		{ env: { ...process.env, ...env, TESTMINTS_PLAYWRIGHT_OUTPUT: directory } },
 	);
 }
 
+const primarySuite = "test/playwright.config.ts";
+
+async function nativeReport(directory: string): Promise<JSONReport> {
+	return JSON.parse(await readFile(resolve(directory, "native.json"), "utf8"));
+}
+
 test(
-	"Playwright records the same phases as native steps and keeps retries on their own workers",
+	"Playwright shows the four recorded download phases as native steps",
 	mint({
-		setup: ({ scope }) => temporaryDirectory(scope, "Playwright recordings"),
-		exercise: (directory) =>
-			runPlaywright(directory, "test/playwright.config.ts"),
-		verify: async (_, directory) => {
-			const { manifest, events } = await recordingIn(directory);
-			const report: JSONReport = JSON.parse(
-				await readFile(resolve(directory, "native.json"), "utf8"),
-			);
-			expect(manifest.status).toBe("complete");
-			const download = nativeScenario(report, "a downloaded member report");
+		setup: async ({ scope }) => ({
+			directory: await temporaryDirectory(scope, "download steps"),
+			title: "a downloaded member report",
+		}),
+		exercise: ({ directory }) => runPlaywright(directory, primarySuite),
+		verify: async (_, { directory, title }) => {
+			const download = nativeScenario(await nativeReport(directory), title);
 			const steps = download.tests[0]?.results[0]?.steps?.map(
 				(step) => step.title,
 			);
 			expect(steps).toEqual(["setup", "exercise", "verify", "teardown"]);
+
+			const { events } = await recordingIn(directory);
 			const phases = events
 				.filter((event) => event.testId === download.id)
 				.filter((event) => event.kind === "phase.start");
 			expect(phases.map((event) => event.phase)).toEqual(steps);
-
-			const retried = nativeScenario(
-				report,
-				"a retry receives a fresh Testmints attempt",
-			);
-			const following = nativeScenario(
-				report,
-				"a Playwright page and custom fixture",
-			);
-			const attempts = events.filter(
-				(event) =>
-					event.testId === retried.id && event.kind === "attempt.start",
-			);
-			expect(attempts).toHaveLength(2);
-			const first = attempts.find((event) => event.attemptId.endsWith("-0"));
-			const retry = attempts.find((event) => event.attemptId.endsWith("-1"));
-			assert.isDefined(first);
-			assert.isDefined(retry);
-			expect(retry.producerId).toBeTruthy();
-			expect(first.producerId).not.toBe(retry.producerId);
-			expect(
-				events.find((event) => event.testId === following.id)?.producerId,
-			).toBe(retry.producerId);
-			const run = await readRun(await onlyRun(directory));
-			const markup = nativeScenario(
-				report,
-				"a page fixture renders shared template markup",
-			);
-			const markupUse = run.attempts.find((a) => a.testId === markup.id)
-				?.sharedUses[0];
-			const retryUse = run.attempts.find((a) => a.attemptId === retry.attemptId)
-				?.sharedUses[0];
-			assert(markupUse && retryUse);
-			expect(markupUse.mode).toBe("wait");
-			expect(retryUse.mode).toBe("wait");
-			expect(markupUse.preparationId).not.toBe(retryUse.preparationId);
-			for (const { preparationId, producerId } of [markupUse, retryUse]) {
-				expect(run.preparations).toContainEqual(
-					expect.objectContaining({
-						preparationId,
-						producerId,
-						status: "passed",
-					}),
-				);
-			}
-			expect(
-				run.attempts.find((a) => a.attemptId === first.attemptId)?.sharedUses,
-			).toMatchObject([
-				{ mode: "reuse", preparationId: markupUse.preparationId },
-			]);
-			expect(
-				run.attempts.find((a) => a.testId === following.id)?.sharedUses,
-			).toMatchObject([
-				{ mode: "reuse", preparationId: retryUse.preparationId },
-			]);
-			expectContinuousSequences(events);
 		},
 	}),
 	15_000,
 );
+
+test(
+	"a replacement Playwright worker prepares fresh markup on retry and shares it with the next test",
+	mint({
+		setup: async ({ scope }) => ({
+			directory: await temporaryDirectory(scope, "shared markup"),
+			pages: [
+				{ title: "Home", setup: "passes" },
+				{ title: "Profile", setup: "fails once" },
+				{ title: "Settings", setup: "passes" },
+			] satisfies MarkupTest[],
+		}),
+		exercise: ({ directory, pages }) => runSharedMarkupSuite(directory, pages),
+		verify: async (_, { directory }) => {
+			const report = await nativeReport(directory);
+			const run = await readRun(await onlyRun(directory));
+			const attempt = (title: string, retry = 0) =>
+				recordedAttempt(run, nativeScenario(report, title), retry);
+			expect(run.incomplete).toBe(false);
+			expect(run.attempts).toHaveLength(4);
+			expect(run.preparations).toHaveLength(2);
+
+			const original = expectFreshPreparation(run, attempt("Home"));
+			const first = attempt("Profile");
+			const setup = first.nativeSteps?.find((step) => step.title === "setup");
+			expect(setup?.error?.message).toEqual(
+				expect.stringContaining("Page unavailable"),
+			);
+			expect(first.status).toBe("failed");
+			expectReuse(first, original);
+
+			const retry = attempt("Profile", 1);
+			expect(retry.status).toBe("passed");
+			const replacement = expectFreshPreparation(run, retry);
+			expect(replacement.producerId).not.toBe(original.producerId);
+			expect(replacement.preparationId).not.toBe(original.preparationId);
+			expectReuse(attempt("Settings"), replacement);
+		},
+	}),
+	15_000,
+);
+
+function recordedAttempt(run: SavedRun, scenario: JSONReportSpec, retry = 0) {
+	const result = scenario.tests[0]?.results[retry];
+	assert.isDefined(result, scenario.title);
+	const attempt = run.attempts.find(
+		(a) => a.attemptId === `${scenario.id}-${retry}`,
+	);
+	assert.isDefined(attempt, scenario.title);
+	expect(attempt.testId).toBe(scenario.id);
+	expect(attempt.producerId).toBe(`playwright-${result.workerIndex}`);
+	expect(
+		attempt.events.filter((event) => event.kind === "attempt.start"),
+	).toHaveLength(1);
+	return { ...attempt, nativeSteps: result.steps };
+}
 
 function nativeScenario(report: JSONReport, title: string) {
 	function specs(suite: JSONReportSuite): JSONReportSpec[] {
@@ -133,19 +157,37 @@ function nativeScenario(report: JSONReport, title: string) {
 	return scenario;
 }
 
-function expectContinuousSequences(events: TestmintEvent[]) {
-	const producers = new Set(events.map((event) => event.producerId));
-	expect(producers.size).toBeGreaterThan(0);
-	for (const producer of producers) {
-		const sequences = events
-			.filter((event) => event.producerId === producer)
-			.map((event) => event.seq);
-		expect(sequences, producer).toEqual(sequences.map((_, index) => index));
-	}
-}
+test(
+	"a Playwright retry starts a new worker sequence that continues into the next test",
+	mint({
+		setup: async ({ scope }) => ({
+			directory: await temporaryDirectory(scope, "worker events"),
+			pages: [
+				{ title: "Home", setup: "passes" },
+				{ title: "Profile", setup: "fails once" },
+				{ title: "Settings", setup: "passes" },
+			] satisfies MarkupTest[],
+		}),
+		exercise: ({ directory, pages }) => runSharedMarkupSuite(directory, pages),
+		verify: async (_, { directory }) => {
+			const { manifest, events } = await recordingIn(directory);
+			expect(manifest.status).toBe("complete");
+			const workers = new Set(events.map((event) => event.producerId));
+			expect(workers.size).toBe(2);
+			for (const producer of workers) {
+				const stream = events.filter((event) => event.producerId === producer);
+				const tests = new Set(stream.map((event) => event.testId));
+				expect(tests.size).toBe(2);
+				const sequence = stream.map((event) => event.seq);
+				expect(sequence, producer).toEqual(stream.map((_, index) => index));
+			}
+		},
+	}),
+	15_000,
+);
 
 test(
-	"the Playwright reporter preserves a failed verification and successful teardown",
+	"Playwright shows the assertion failure on the verify step and still completes teardown",
 	mint({
 		setup: ({ scope }) =>
 			temporaryDirectory(scope, "failed Playwright recording"),
@@ -160,6 +202,19 @@ test(
 			),
 		verify: async (outcome, directory) => {
 			expect(failureOf(outcome)).toMatchObject({ code: 1 });
+			const greeting = nativeScenario(
+				await nativeReport(directory),
+				"records failed verification",
+			);
+			const steps = greeting.tests[0]?.results[0]?.steps;
+			const verification = steps?.find((step) => step.title === "verify");
+			assert.isDefined(
+				verification?.error?.message,
+				"verify step assertion failure",
+			);
+			const diff = stripVTControlCharacters(verification.error.message);
+			expect(diff).toContain("Hello, Grace");
+			expect(diff).toContain("Hello, Ada");
 			const { manifest, events, results } = await recordingIn(directory);
 			expect(manifest.status).toBe("complete");
 			expect(results).toMatchObject([{ status: "failed" }]);

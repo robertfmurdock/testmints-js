@@ -1,38 +1,19 @@
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
-import {
-	type AttemptResource,
-	summarizeRecording,
-} from "./attempt-recording.js";
-import type { PhaseEndedEvent, PhaseStatus, TestmintEvent } from "./core.js";
+import type { TestmintEvent } from "./core.js";
 import {
 	type RunManifest,
 	type RunnerResultEvent,
 	readManifest,
 } from "./reporting.js";
-
-interface History {
-	testId: string;
-	attemptId: string;
-	title: string;
-	events: TestmintEvent[];
-	results: RunnerResultEvent[];
-}
+import {
+	type RunAttempt,
+	type SharedPreparation,
+	summarizeRun,
+} from "./run-summary.js";
 
 export type { AttemptResource, ResourceCost } from "./attempt-recording.js";
-
-export type SharedPreparation = Pick<
-	Extract<TestmintEvent, { kind: "shared.prepare" }>,
-	"preparationId" | "producerId" | "status" | "durationMs"
->;
-
-export interface RunAttempt extends History {
-	producerId: string | undefined;
-	status: PhaseStatus | "incomplete";
-	phases: PhaseEndedEvent[];
-	resources: AttemptResource[];
-	sharedUses: Extract<TestmintEvent, { kind: "shared.use" }>[];
-}
+export type { RunAttempt, SharedPreparation } from "./run-summary.js";
 
 export interface SavedRun {
 	manifest: RunManifest;
@@ -132,39 +113,6 @@ function decode(
 	throw new Error("Invalid event");
 }
 
-function summarize(history: History, diagnostics: string[]): RunAttempt {
-	const { events, results } = history;
-	events.sort((a, b) => a.seq - b.seq);
-	const { resources, incomplete } = summarizeRecording(events);
-	if (incomplete)
-		diagnostics.push(
-			`Incomplete recording for attempt ${history.attemptId} of ${history.testId}`,
-		);
-	const first = events[0];
-	const last = events.at(-1);
-	const phases = events.filter((event) => event.kind === "phase.end");
-	let status: RunAttempt["status"] = results[0]?.status ?? "incomplete";
-	if (first) {
-		status =
-			first.kind === "attempt.start" && last?.kind === "attempt.end"
-				? last.status
-				: "incomplete";
-	}
-	if (
-		status !== "incomplete" &&
-		results.some((result) => result.status === "failed")
-	)
-		status = "failed";
-	return {
-		...history,
-		producerId: first?.producerId,
-		phases,
-		resources,
-		sharedUses: events.filter((event) => event.kind === "shared.use"),
-		status,
-	};
-}
-
 async function loadManifest(directory: string) {
 	const manifest = await readManifest(directory);
 	if (manifest.v !== 1)
@@ -217,52 +165,10 @@ async function* readEvents(
 export async function readRun(directory: string): Promise<SavedRun> {
 	const manifest = await loadManifest(directory);
 	const diagnostics: string[] = [];
-	const preparations = new Map<string, SharedPreparation>();
-	const histories = new Map<string, History>();
-	const testResults: RunnerResultEvent[] = [];
-	for await (const event of readEvents(directory, manifest, diagnostics)) {
-		if (event.kind === "shared.prepare") {
-			const { preparationId, producerId, status, durationMs } = event;
-			if (preparations.has(preparationId))
-				diagnostics.push(`Duplicate shared preparation ${preparationId}`);
-			preparations.set(preparationId, {
-				preparationId,
-				producerId,
-				status,
-				durationMs,
-			});
-			continue;
-		}
-		const { testId, attemptId, title } = event;
-		if (attemptId === undefined) {
-			if (event.kind === "runner.result") testResults.push(event);
-			continue;
-		}
-
-		const key = JSON.stringify([testId, attemptId]);
-		let history = histories.get(key);
-		if (!history) {
-			history = { testId, attemptId, title, events: [], results: [] };
-			histories.set(key, history);
-		}
-		if (event.kind === "runner.result") history.results.push(event);
-		else history.events.push(event);
-	}
-	const attempts = Array.from(histories.values(), (history) =>
-		summarize(history, diagnostics),
+	const { attempts, preparations, testResults } = await summarizeRun(
+		readEvents(directory, manifest, diagnostics),
+		diagnostics,
 	);
-	for (const attempt of attempts) {
-		for (const use of attempt.sharedUses) {
-			if (preparations.get(use.preparationId)?.producerId !== use.producerId)
-				diagnostics.push(
-					`Missing shared preparation ${use.preparationId} on producer ${use.producerId} for attempt ${attempt.attemptId}`,
-				);
-		}
-		if (attempt.status === "incomplete")
-			diagnostics.push(
-				`Incomplete attempt ${attempt.attemptId} for ${attempt.testId}`,
-			);
-	}
 	const incomplete =
 		diagnostics.length > 0 ||
 		manifest.status !== "complete" ||
@@ -274,7 +180,7 @@ export async function readRun(directory: string): Promise<SavedRun> {
 			: manifest.verdict !== "passed";
 	return {
 		manifest,
-		preparations: [...preparations.values()],
+		preparations,
 		attempts,
 		testResults,
 		diagnostics,

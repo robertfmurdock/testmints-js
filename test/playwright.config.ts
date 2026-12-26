@@ -6,7 +6,7 @@ const outputDir =
 	process.env.TESTMINTS_PLAYWRIGHT_OUTPUT ?? ".testmints-playwright-fixture";
 export default defineConfig({
 	testDir: ".",
-	testMatch: "playwright.primary.spec.ts",
+	testMatch: ["playwright.primary.spec.ts", "playwright.markup.spec.ts"],
 	retries: 1,
 	reporter: [
 		["json", { outputFile: resolve(outputDir, "native.json") }],

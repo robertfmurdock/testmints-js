@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import type { ResourceScope, TestmintEvent } from "../src/index.js";
 import { type RunnerResultEvent, readManifest } from "../src/reporting.js";
 import type { SuiteTest } from "./fixtures/board-suite.case.js";
+import type { ProfileTest } from "./fixtures/shared-login.case.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
 const run = promisify(execFile);
@@ -94,6 +95,18 @@ export function recordSuite(
 	return recordVitestWith(env, scope, expected, [
 		"test/fixtures/board-suite.case.ts",
 	]);
+}
+
+export function recordSeparateLogins(
+	scope: ResourceScope,
+	profiles: ProfileTest[],
+) {
+	return recordVitestWith(
+		{ PROFILE_TESTS: JSON.stringify(profiles) },
+		scope,
+		"passed",
+		["test/fixtures/shared-login.case.ts"],
+	);
 }
 
 async function recordVitestWith(

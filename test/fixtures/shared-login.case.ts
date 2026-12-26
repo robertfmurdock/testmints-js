@@ -1,29 +1,37 @@
 import { expect, test, vi } from "vitest";
 import { createMint } from "../../src/vitest.js";
 
-const memberMint = createMint({ shared: () => ({ role: "member" }) });
-const adminMint = createMint({ shared: () => ({ role: "admin" }) });
-const loadProfile = vi
-	.fn((role: string) => role)
-	.mockImplementationOnce(() => {
-		throw new Error("Temporarily offline");
+export interface ProfileTest {
+	login: string;
+	request: "passes" | "offline once";
+}
+
+const profiles: ProfileTest[] = JSON.parse(process.env.PROFILE_TESTS ?? "[]");
+
+for (const { login, request } of profiles) {
+	let signIns = 0;
+	const profileMint = createMint({
+		shared: () => {
+			signIns++;
+			return { role: login };
+		},
 	});
+	const loadProfile = vi.fn((role: string) => role);
+	if (request === "offline once")
+		loadProfile.mockImplementationOnce(() => {
+			throw new Error("Temporarily offline");
+		});
 
-test(
-	"loads the member profile",
-	{ retry: 1 },
-	memberMint({
-		setup: ({ role }) => role,
-		exercise: loadProfile,
-		verify: (role) => expect(role).toBe("member"),
-	}),
-);
-
-test(
-	"loads the admin profile",
-	adminMint({
-		setup: ({ role }) => role,
-		exercise: loadProfile,
-		verify: (role) => expect(role).toBe("admin"),
-	}),
-);
+	test(
+		`loads the ${login} profile`,
+		{ retry: 1 },
+		profileMint({
+			setup: ({ role }) => role,
+			exercise: loadProfile,
+			verify: (role) => {
+				expect(role).toBe(login);
+				expect(signIns).toBe(1);
+			},
+		}),
+	);
+}

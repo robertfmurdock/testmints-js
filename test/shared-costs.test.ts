@@ -1,31 +1,21 @@
-import { writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { afterEach, assert, expect, test, vi } from "vitest";
 import {
 	createTemplate,
 	executeDefinition,
-	type ResourceScope,
 	type TestmintEvent,
 } from "../src/core.js";
 import { readRun } from "../src/node.js";
-import {
-	completeManifest,
-	NdjsonEventSink,
-	startManifest,
-} from "../src/reporting.js";
+import { summarizeRun } from "../src/run-summary.js";
 import { mint } from "../src/vitest.js";
 import { captureOutcome, failureOf } from "./capture-outcome.js";
-import { recordVitestRun } from "./saved-runs.js";
-import { temporaryDirectory } from "./temporary-directory.js";
+import { recordSeparateLogins } from "./saved-runs.js";
+import { expectFreshPreparation, expectReuse } from "./shared-preparation.js";
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function profileRecording(scope: ResourceScope) {
-	const outputDir = await temporaryDirectory(scope, "profile recordings");
-	const context = { outputDir, runId: "profiles" };
-	const directory = resolve(outputDir, context.runId);
+function profileRecording() {
 	const events: TestmintEvent[] = [];
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	return {
@@ -38,21 +28,13 @@ async function profileRecording(scope: ResourceScope) {
 					},
 				},
 				eventContext: {
-					runId: context.runId,
+					runId: "profiles",
 					producerId: "worker",
 					attemptId,
 					testId: attemptId,
 					title: attemptId,
 				},
 			};
-		},
-		async save() {
-			await startManifest(context);
-			const sink = new NdjsonEventSink(context);
-			for (const event of events) await sink.emit(event);
-			await writeFile(resolve(directory, "events", "runner.ndjson"), "");
-			await completeManifest(context, "complete");
-			return directory;
 		},
 	};
 }
@@ -64,35 +46,48 @@ function delay(ms: number) {
 test(
 	"two overlapping setups wait for one login and a third reuses it",
 	mint({
-		setup: async ({ scope }) => {
-			const recording = await profileRecording(scope);
+		setup: () => {
+			const recording = profileRecording();
+			const loginMs = 10;
+			const openProfileMs = 2;
+			const secondArrivalMs = 4;
 			const login = vi.fn(async () => {
-				await delay(10);
+				await delay(loginMs);
 				return { token: "private-member-token" };
 			});
 			const memberMint = createTemplate({ shared: login });
 			const profile = memberMint({
 				setup: async ({ token }) => {
-					await delay(2);
+					await delay(openProfileMs);
 					return token;
 				},
 				exercise: (token) => token.length,
 				verify: (length) => expect(length).toBeGreaterThan(0),
 			});
-			return { login, profile, recording };
+			return {
+				login,
+				profile,
+				recording,
+				loginMs,
+				openProfileMs,
+				secondArrivalMs,
+			};
 		},
-		exercise: async ({ profile, recording }) => {
+		exercise: async ({ profile, recording, secondArrivalMs }) => {
 			const first = executeDefinition(profile, recording.attempt("first"));
-			await vi.advanceTimersByTimeAsync(4);
+			await vi.advanceTimersByTimeAsync(secondArrivalMs);
 			const second = executeDefinition(profile, recording.attempt("second"));
 			await vi.runAllTimersAsync();
 			await Promise.all([first, second]);
 			const third = executeDefinition(profile, recording.attempt("third"));
 			await vi.runAllTimersAsync();
 			await third;
-			return readRun(await recording.save());
+			return summarizeRun(recording.events);
 		},
-		verify: ({ preparations, attempts, incomplete }, { login, recording }) => {
+		verify: (
+			{ preparations, attempts, diagnostics },
+			{ login, recording, loginMs, openProfileMs, secondArrivalMs },
+		) => {
 			expect(login).toHaveBeenCalledOnce();
 			expect(JSON.stringify(recording.events)).not.toContain(
 				"private-member-token",
@@ -100,17 +95,21 @@ test(
 			expect(
 				recording.events.filter((event) => event.kind === "shared.prepare"),
 			).toHaveLength(1);
-			expect(incomplete).toBe(false);
+			expect(diagnostics).toEqual([]);
 			expect(preparations).toMatchObject([
-				{ status: "passed", durationMs: 10 },
+				{ status: "passed", durationMs: loginMs },
 			]);
 			const [loginCost] = preparations;
 			assert(loginCost);
-			for (const [attemptId, mode, waitMs, setupMs] of [
-				["first", "wait", 10, 12],
-				["second", "wait", 6, 8],
-				["third", "reuse", 0, 2],
-			] as const) {
+			for (const { attemptId, mode, waitMs } of [
+				{ attemptId: "first", mode: "wait", waitMs: loginMs },
+				{
+					attemptId: "second",
+					mode: "wait",
+					waitMs: loginMs - secondArrivalMs,
+				},
+				{ attemptId: "third", mode: "reuse", waitMs: 0 },
+			]) {
 				const attempt = attempts.find((a) => a.attemptId === attemptId);
 				assert(attempt);
 				expect(attempt.sharedUses).toMatchObject([
@@ -118,54 +117,49 @@ test(
 				]);
 				expect(
 					attempt.phases.find((phase) => phase.phase === "setup")?.durationMs,
-				).toBe(setupMs);
+				).toBe(waitMs + openProfileMs);
 			}
 		},
 	}),
 );
 
 test(
-	"a Vitest retry reuses the member login while the admin mint prepares separately in the same worker",
+	"when loading a member profile fails, Vitest retries with the same login and the admin signs in separately",
 	mint({
 		setup: ({ scope }) =>
-			recordVitestRun(scope, "passed", "test/fixtures/shared-login.case.ts"),
+			recordSeparateLogins(scope, [
+				{ login: "member", request: "offline once" },
+				{ login: "admin", request: "passes" },
+			]),
 		exercise: (directory) => readRun(directory),
-		verify: ({ preparations, attempts, incomplete }) => {
-			expect(incomplete).toBe(false);
-			expect(preparations).toHaveLength(2);
-			const member = attempts.filter((attempt) =>
-				attempt.title.includes("member profile"),
+		verify: (run) => {
+			expect(run.incomplete).toBe(false);
+			expect(run.attempts).toHaveLength(3);
+			const first = run.attempts.find((attempt) => attempt.status === "failed");
+			const retry = run.attempts.find(
+				(attempt) =>
+					attempt.status === "passed" && attempt.testId === first?.testId,
 			);
-			const admin = attempts.find((attempt) =>
+			const admin = run.attempts.find((attempt) =>
 				attempt.title.includes("admin profile"),
 			);
-			const first = member.find((attempt) => attempt.status === "failed");
-			const retry = member.find((attempt) => attempt.status === "passed");
 			assert(first && retry && admin);
-			expect(
-				first.phases.find((phase) => phase.phase === "exercise")?.error
-					?.message,
-			).toBe("Temporarily offline");
-			expect(retry.testId).toBe(first.testId);
-			expect(retry.producerId).toBe(first.producerId);
+
+			expect(first.title).toContain("member profile");
+			const request = first.phases.find((phase) => phase.phase === "exercise");
+			expect(request).toMatchObject({
+				status: "failed",
+				error: { message: "Temporarily offline" },
+			});
+			const memberLogin = expectFreshPreparation(run, first);
+			expect(retry.title).toBe(first.title);
+			expectReuse(retry, memberLogin);
+
+			expect(admin.status).toBe("passed");
 			expect(admin.producerId).toBe(first.producerId);
-			const memberId = first.sharedUses[0]?.preparationId;
-			const adminId = admin.sharedUses[0]?.preparationId;
-			expect(memberId).not.toBe(adminId);
-			expect(first.sharedUses).toMatchObject([{ mode: "wait" }]);
-			expect(retry.sharedUses).toMatchObject([
-				{ mode: "reuse", preparationId: memberId, waitMs: 0 },
-			]);
-			expect(admin.sharedUses).toMatchObject([{ mode: "wait" }]);
-			for (const preparationId of [memberId, adminId]) {
-				expect(preparations).toContainEqual(
-					expect.objectContaining({
-						preparationId,
-						producerId: first.producerId,
-						status: "passed",
-					}),
-				);
-			}
+			const adminLogin = expectFreshPreparation(run, admin);
+			expect(adminLogin.preparationId).not.toBe(memberLogin.preparationId);
+			expect(run.preparations).toHaveLength(2);
 		},
 	}),
 );
@@ -173,8 +167,8 @@ test(
 test(
 	"a rejected login is measured once and the next attempt reuses the rejection",
 	mint({
-		setup: async ({ scope }) => {
-			const recording = await profileRecording(scope);
+		setup: () => {
+			const recording = profileRecording();
 			const denied = new Error("Login denied");
 			const login = vi.fn(async () => {
 				vi.advanceTimersByTime(7);
@@ -195,13 +189,13 @@ test(
 			const next = await captureOutcome(() =>
 				executeDefinition(profile, recording.attempt("next")),
 			);
-			return { first, next, run: await readRun(await recording.save()) };
+			return { first, next, run: await summarizeRun(recording.events) };
 		},
 		verify: ({ first, next, run }, { denied, login }) => {
 			expect(login).toHaveBeenCalledOnce();
 			expect(failureOf(first)).toBe(denied);
 			expect(failureOf(next)).toBe(denied);
-			expect(run.incomplete).toBe(false);
+			expect(run.diagnostics).toEqual([]);
 			expect(run.preparations).toMatchObject([
 				{ status: "failed", durationMs: 7 },
 			]);
@@ -210,12 +204,14 @@ test(
 			expect(run.attempts).toMatchObject([
 				{
 					attemptId: "first",
+					status: "failed",
 					sharedUses: [
 						{ mode: "wait", waitMs: 7, preparationId: loginCost.preparationId },
 					],
 				},
 				{
 					attemptId: "next",
+					status: "failed",
 					sharedUses: [
 						{
 							mode: "reuse",
