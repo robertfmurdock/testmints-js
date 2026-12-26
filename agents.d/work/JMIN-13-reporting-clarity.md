@@ -35,3 +35,9 @@ can fail independently. The manifest preserves the runner verdict and identifies
   writes. Manifest discovery and writing are separate. Both adapters delegate finalization
   errors to the manifest writer. The unchanged suite passed all 144 tests with `npm run check`.
   `npm run build` and `git diff --check` passed.
+- Second pass — Extracted the internal Vitest reporter. Direct examples supply just the parts
+  of a test case the reporter reads. Real Vitest runs still prove plugin installation and file
+  qualification. Recorded [RoB’s guidance](../../docs/rob-log.md#2026-12-25--where-to-exercise-variations).
+  Letting a pending result through produced an extra row. A fresh reader suggested forcing
+  incomplete runs to report a passing verdict. That fault passed until the blocked-result
+  example used a failed test. Both faults were removed. Build, diff check and all 144 tests passed.

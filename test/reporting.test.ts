@@ -11,7 +11,6 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
 import { expect, test, vi } from "vitest";
-import type { Reporter } from "vitest/node";
 import type { ResourceScope } from "../src/index.js";
 import type { ReportingContext } from "../src/reporting.js";
 import {
@@ -21,7 +20,8 @@ import {
 	readManifest,
 	startManifest,
 } from "../src/reporting.js";
-import { mint, testmintsVitest } from "../src/vitest.js";
+import { mint } from "../src/vitest.js";
+import { TestmintsReporter } from "../src/vitest-reporter.js";
 import { captureInspector } from "./capture-inspector.js";
 import { captureOutcome, failureOf } from "./capture-outcome.js";
 import {
@@ -59,46 +59,6 @@ function attemptStart(
 		seq,
 		timestamp: new Date().toISOString(),
 	};
-}
-
-/** Build the plugin's reporter and context for a real output dir, restoring console.error afterward. */
-async function captureReporter(
-	scope: ResourceScope,
-	outputDir: string,
-): Promise<{
-	context: ReportingContext;
-	reporter: Reporter;
-	reportingError: ReturnType<typeof vi.spyOn>;
-}> {
-	const reportingError = captureReportingErrors(scope);
-	const plugin = testmintsVitest({ outputDir });
-	if (typeof plugin.config !== "function")
-		throw new Error("Expected plugin config hook");
-	const config = await plugin.config.call(
-		{
-			debug: () => undefined,
-			error: (message) => {
-				throw new Error(String(message));
-			},
-			info: () => undefined,
-			meta: { viteVersion: "0", rollupVersion: "0", rolldownVersion: "0" },
-			warn: () => undefined,
-		},
-		{ test: {} },
-		{ mode: "test", command: "serve" },
-	);
-	const context = config?.test?.provide?.testmints;
-	const reporter = Array.isArray(config?.test?.reporters)
-		? config.test.reporters[1]
-		: undefined;
-	if (
-		!context ||
-		!reporter ||
-		typeof reporter !== "object" ||
-		Array.isArray(reporter)
-	)
-		throw new Error("Expected Testmints reporter and context");
-	return { context, reporter, reportingError };
 }
 
 test(
@@ -1031,71 +991,79 @@ test(
 	}),
 );
 
+async function prepareReporter(scope: ResourceScope) {
+	const outputDir = await temporaryDirectory(scope, "Vitest reporter");
+	const context = { outputDir, runId: "run-invoices" };
+	return {
+		directory: resolve(outputDir, context.runId),
+		reporter: new TestmintsReporter(context),
+		reportingError: captureReportingErrors(scope),
+	};
+}
+
 test(
-	"a pending Vitest result does not produce a runner result",
+	"only finished Vitest tests appear in the results when another test is still pending",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = await temporaryDirectory(scope, "pending result");
-			const { context, reporter, reportingError } = await captureReporter(
-				scope,
-				outputDir,
-			);
-			await reporter.onTestRunStart?.([]);
-			return { context, reporter, reportingError };
+			const run = await prepareReporter(scope);
+			await run.reporter.onTestRunStart();
+			await run.reporter.onTestCaseResult({
+				id: "finished",
+				fullName: "opens a report",
+				module: { relativeModuleId: "report.test.ts" },
+				result: () => ({ state: "passed", errors: undefined }),
+			});
+			return run;
 		},
 		exercise: async ({ reporter }) => {
-			await reporter.onTestCaseResult?.({
-				id: "test-1",
+			await reporter.onTestCaseResult({
+				id: "pending",
 				fullName: "downloads a report",
 				module: { relativeModuleId: "report.test.ts" },
 				result: () => ({ state: "pending", errors: undefined }),
-			} as Parameters<NonNullable<typeof reporter.onTestCaseResult>>[0]);
-			await reporter.onTestRunEnd?.([], [], "passed");
+			});
+			await reporter.onTestRunEnd([], [], "passed");
 		},
-		verify: async (_, { context, reportingError }) => {
-			const directory = resolve(context.outputDir, context.runId);
+		verify: async (_, { directory, reportingError }) => {
+			expect(await runnerResults(directory)).toMatchObject([
+				{ testId: "finished", status: "passed" },
+			]);
 			expect((await readManifest(directory)).status).toBe("complete");
-			await expect(
-				readFile(resolve(directory, "events", "runner.ndjson")),
-			).rejects.toMatchObject({ code: "ENOENT" });
 			expect(reportingError).not.toHaveBeenCalled();
 		},
 	}),
 );
 
 test(
-	"the reporter finalizes an incomplete manifest after a runner result cannot be written",
+	"a failed Vitest run keeps its failed verdict when the reporter cannot save the result",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = await temporaryDirectory(
-				scope,
-				"blocked Vitest runner",
-			);
-			const { context, reporter, reportingError } = await captureReporter(
-				scope,
-				outputDir,
-			);
-			await reporter.onTestRunStart?.([]);
-			await mkdir(
-				resolve(context.outputDir, context.runId, "events", "runner.ndjson"),
-				{ recursive: true },
-			);
-			return { context, reporter, reportingError };
+			const { directory, reporter, reportingError } =
+				await prepareReporter(scope);
+			await reporter.onTestRunStart();
+			await mkdir(resolve(directory, "events", "runner.ndjson"), {
+				recursive: true,
+			});
+			return { directory, reporter, reportingError };
 		},
 		exercise: async ({ reporter }) => {
-			await reporter.onTestCaseResult?.({
+			await reporter.onTestCaseResult({
 				id: "test-1",
 				fullName: "downloads a report",
 				module: { relativeModuleId: "report.test.ts" },
-				result: () => ({ state: "passed", errors: undefined }),
-			} as Parameters<NonNullable<typeof reporter.onTestCaseResult>>[0]);
-			await reporter.onTestRunEnd?.([], [], "passed");
+				result: () => ({
+					state: "failed",
+					errors: [{ name: "Error", message: "download failed" }],
+				}),
+			});
+			await reporter.onTestRunEnd([], [], "failed");
 		},
-		verify: async (_, { context, reportingError }) => {
-			const manifest = await readManifest(
-				resolve(context.outputDir, context.runId),
-			);
-			expect(manifest.status).toBe("incomplete");
+		verify: async (_, { directory, reportingError }) => {
+			const manifest = await readManifest(directory);
+			expect(manifest).toMatchObject({
+				status: "incomplete",
+				verdict: "failed",
+			});
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
 				"Testmints reporting could not record a Vitest outcome.",
 				expect.any(Error),
@@ -1108,32 +1076,24 @@ test(
 	"a reporter that cannot create its manifest finalizes the run as incomplete",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = await temporaryDirectory(
-				scope,
-				"blocked manifest start",
-			);
-			const { context, reporter, reportingError } = await captureReporter(
-				scope,
-				outputDir,
-			);
-			const runDirectory = resolve(outputDir, context.runId);
-			await mkdir(resolve(runDirectory, "manifest.json"), {
+			const { directory, reporter, reportingError } =
+				await prepareReporter(scope);
+
+			await mkdir(resolve(directory, "manifest.json"), {
 				recursive: true,
 			});
-			return { context, reporter, reportingError, runDirectory };
+			return { directory, reporter, reportingError };
 		},
-		exercise: async ({ reporter, runDirectory }) => {
-			await reporter.onTestRunStart?.([]);
-			await rm(resolve(runDirectory, "manifest.json"), {
+		exercise: async ({ reporter, directory }) => {
+			await reporter.onTestRunStart();
+			await rm(resolve(directory, "manifest.json"), {
 				recursive: true,
 				force: true,
 			});
-			await reporter.onTestRunEnd?.([], [], "passed");
+			await reporter.onTestRunEnd([], [], "passed");
 		},
-		verify: async (_, { context, reportingError }) => {
-			const manifest = await readManifest(
-				resolve(context.outputDir, context.runId),
-			);
+		verify: async (_, { directory, reportingError }) => {
+			const manifest = await readManifest(directory);
 			expect(manifest).toMatchObject({
 				status: "incomplete",
 				verdict: "passed",
@@ -1149,29 +1109,19 @@ test(
 );
 
 test(
-	"a manifest finalization write failure is reported",
+	"Vitest finishes with one diagnostic when the final manifest cannot be written",
 	mint({
 		setup: async ({ scope }) => {
-			const outputDir = await temporaryDirectory(
-				scope,
-				"blocked final manifest",
-			);
-			const { context, reporter, reportingError } = await captureReporter(
-				scope,
-				outputDir,
-			);
-			await reporter.onTestRunStart?.([]);
-			const manifestPath = resolve(
-				context.outputDir,
-				context.runId,
-				"manifest.json",
-			);
+			const { directory, reporter, reportingError } =
+				await prepareReporter(scope);
+			await reporter.onTestRunStart();
+			const manifestPath = resolve(directory, "manifest.json");
 			await rm(manifestPath, { force: true });
 			await mkdir(manifestPath);
-			return { context, reporter, reportingError };
+			return { reporter, reportingError };
 		},
 		exercise: async ({ reporter }) => {
-			await reporter.onTestRunEnd?.([], [], "passed");
+			await reporter.onTestRunEnd([], [], "passed");
 		},
 		verify: (_, { reportingError }) => {
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(

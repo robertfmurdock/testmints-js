@@ -59,6 +59,12 @@ contract. Arrange meaningful inputs once and carry them through exercise into ve
 than restating them as disconnected literals. Helpers may arrange reusable worlds or name stable
 assertions, but should leave the subject action visible.
 
+When many variations travel through the whole system, ask which subsystem decides the outcome.
+Consider refactoring production code so that subsystem can be exercised directly. Keep examples
+through the wider interface for the interactions that matter there. For example, run Vitest to
+show that the plugin installs a reporter alongside the user’s own. Give a pending result directly
+to the reporter to show what it records. See [RoB’s guidance](rob-log.md#2026-12-25--where-to-exercise-variations).
+
 ### Prefer structure over comments
 
 If a test needs a comment to explain what it does, restructure the test instead. Extract a helper,

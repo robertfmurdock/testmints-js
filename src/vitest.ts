@@ -2,7 +2,6 @@ import { threadId } from "node:worker_threads";
 import type { Plugin } from "vite";
 import type { TestContext, TestFunction } from "vitest";
 import { inject } from "vitest";
-import type { Reporter } from "vitest/node";
 
 import {
 	type AttemptOnlyMintTemplateOptions,
@@ -19,13 +18,8 @@ import {
 	type TestmintDefinition,
 	validateDefinition,
 } from "./core.js";
-import {
-	appendRunnerResult,
-	completeManifest,
-	NdjsonEventSink,
-	type ReportingContext,
-	startManifest,
-} from "./reporting.js";
+import { NdjsonEventSink, type ReportingContext } from "./reporting.js";
+import { TestmintsReporter } from "./vitest-reporter.js";
 
 export interface TestmintsVitestOptions {
 	/** Root directory for run artifacts. Defaults to `.testmints`. */
@@ -130,64 +124,6 @@ function configuredMint(
 		dispose: binding.dispose,
 		extend: (options: unknown) => configuredMint(binding.extend(options)),
 	});
-}
-
-class TestmintsReporter implements Reporter {
-	#incomplete = false;
-
-	constructor(private readonly context: ReportingContext) {}
-
-	async onTestRunStart(): Promise<void> {
-		try {
-			await startManifest(this.context);
-		} catch (error) {
-			this.#incomplete = true;
-			console.error(
-				"Testmints reporting could not create its artifact directory.",
-				error,
-			);
-		}
-	}
-
-	async onTestRunEnd(
-		...[, , reason]: Parameters<NonNullable<Reporter["onTestRunEnd"]>>
-	): Promise<void> {
-		await completeManifest(
-			this.context,
-			this.#incomplete ? "incomplete" : "complete",
-			reason,
-		);
-	}
-
-	async onTestCaseResult(
-		testCase: Parameters<NonNullable<Reporter["onTestCaseResult"]>>[0],
-	): Promise<void> {
-		const result = testCase.result();
-		if (
-			result.state !== "passed" &&
-			result.state !== "failed" &&
-			result.state !== "skipped"
-		)
-			return;
-		try {
-			await appendRunnerResult(this.context, {
-				testId: testCase.id,
-				title: `${testCase.module.relativeModuleId} > ${testCase.fullName}`,
-				status: result.state,
-				// Known limit: a result can carry several errors, but RunnerResultEvent stores one,
-				// so errors after the first are dropped. Carrying all result errors would remove this.
-				...(result.errors?.[0] === undefined
-					? {}
-					: { error: result.errors[0] }),
-			});
-		} catch (error) {
-			this.#incomplete = true;
-			console.error(
-				"Testmints reporting could not record a Vitest outcome.",
-				error,
-			);
-		}
-	}
 }
 
 /** Enable local Testmints NDJSON artifacts for a Node Vitest project. */

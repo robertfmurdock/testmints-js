@@ -109,3 +109,14 @@ responsible, then the README.
 The comparison script now reports `cannot match file` where it used to claim a removal and an
 addition. See [known limits](project-philosophy.md#show-known-limits-where-they-matter).
 [JMIN-11](../agents.d/work_completed/JMIN-11-vitest-result-file.md) would remove that limit.
+
+## 2026-12-25 — Where to exercise variations
+
+While reviewing reporting, Codex proposed simplifying the filesystem setup in the tests.
+
+> and remember, we can always refactor the code to move targetted variations to be on a particular subsystem rather than have to flow the whole system theyre currently trsted against. i have a feeling agents tend not to notice that as an option
+
+The current interface can be part of the problem. For example, checking how a reporter handles
+a pending result should not require configuring a Vite plugin. Keep an example that proves
+the plugin installs the reporter and exercise result variations on the reporter itself.
+See [shape each scenario](project-philosophy.md#shape-each-scenario).
