@@ -231,8 +231,37 @@ test(
 	15_000,
 );
 
+async function profileResults(directory: string) {
+	const report = await nativeReport(directory);
+	const { events } = await recordingIn(directory);
+
+	return (title: string) => {
+		const scenario = nativeScenario(report, title);
+		const result = scenario.tests[0]?.results[0];
+		assert.isDefined(result, title);
+		const recorded = events.filter((event) => event.testId === scenario.id);
+		const phases = recorded.filter((event) => event.kind === "phase.end");
+		const release = recorded
+			.filter((event) => event.kind === "resource.end")
+			.find((event) => event.operation === "release");
+		return {
+			runner: result.status,
+			sessionCloses: result.stdout.filter(
+				(line) =>
+					"text" in line && line.text.trim() === "profile session closed",
+			).length,
+			diagnostics: result.errors.map((error) =>
+				stripVTControlCharacters(error.message),
+			),
+			verify: phases.find((event) => event.phase === "verify"),
+			teardown: phases.find((event) => event.phase === "teardown")?.status,
+			release: release?.status,
+		};
+	};
+}
+
 test(
-	"Playwright keeps every profile diff and cleanup error while verify counts only new failures",
+	"Playwright keeps every profile diff and cleanup error while verifySoftly counts new soft failures",
 	mint({
 		setup: ({ scope }) => temporaryDirectory(scope, "profile saves"),
 		exercise: (directory) =>
@@ -247,126 +276,90 @@ test(
 			),
 		verify: async (outcome, directory) => {
 			expect(failureOf(outcome)).toMatchObject({ code: 1 });
-			const report = await nativeReport(directory);
-			const { events } = await recordingIn(directory);
-
-			function profile(title: string) {
-				const scenario = nativeScenario(report, title);
-				const result = scenario.tests[0]?.results[0];
-				assert.isDefined(result, title);
-				const recorded = events.filter((event) => event.testId === scenario.id);
-				return {
-					status: result.status,
-					errors: result.errors.map((error) =>
-						stripVTControlCharacters(error.message),
-					),
-					verify: recorded.find(
-						(event) => event.kind === "phase.end" && event.phase === "verify",
-					),
-					teardown: recorded.find(
-						(event) => event.kind === "phase.end" && event.phase === "teardown",
-					),
-					release: recorded.find(
-						(event) =>
-							event.kind === "resource.end" && event.operation === "release",
-					),
-				};
-			}
-
-			expect(
-				profile("saving a profile returns both requested fields"),
-			).toMatchObject({
-				status: "passed",
-				errors: [],
-				verify: { status: "passed" },
-			});
-
+			const profile = await profileResults(directory);
 			const name = expect.stringMatching(/Expected: "Ada"\s+Received: "Grace"/);
 			const locale = expect.stringMatching(
 				/Expected: "en-GB"\s+Received: "fr-FR"/,
 			);
-			const earlier = expect.stringMatching(
-				/Expected: "online"\s+Received: "offline"/,
-			);
-			expect(
-				profile(
-					"only the stale locale counts toward verify after an earlier soft error",
+			const connections = [
+				expect.stringMatching(/Expected: "online"\s+Received: "offline"/),
+				expect.stringMatching(
+					/Expected: "connected"\s+Received: "disconnected"/,
 				),
-			).toMatchObject({
+			];
+			const passed = { status: "passed" };
+			const failed = (message: string) => ({
 				status: "failed",
-				verify: {
-					status: "failed",
-					error: { message: "Playwright errors during verify: 1" },
-				},
-				errors: expect.arrayContaining([earlier, locale]),
-			});
-			const bothStale = {
-				status: "failed",
-				verify: {
-					status: "failed",
-					error: { message: "Playwright errors during verify: 2" },
-				},
-				errors: expect.arrayContaining([name, locale]),
-			};
-			expect(
-				profile("saving a profile reports both stale fields"),
-			).toMatchObject({
-				...bothStale,
-				teardown: { status: "passed" },
-				release: { status: "passed" },
+				error: { message },
 			});
 
-			expect(
-				profile("a stale name remains visible when the locale lookup throws"),
-			).toMatchObject({
-				status: "failed",
-				verify: {
-					status: "failed",
-					error: { message: "locale lookup failed" },
-				},
-				errors: expect.arrayContaining([
-					name,
-					expect.stringMatching(/^Error: locale lookup failed/),
-				]),
+			expect(profile("both saved fields match")).toMatchObject({
+				runner: "passed",
+				verify: passed,
+				diagnostics: [],
 			});
 			expect(
-				profile("a stale name remains visible when the locale lookup rejects"),
+				profile("both stale fields fail verify and the session closes once"),
 			).toMatchObject({
-				status: "failed",
-				verify: {
-					status: "failed",
-					error: { message: "locale request rejected" },
-				},
-				errors: expect.arrayContaining([
-					name,
-					expect.stringMatching(/^Error: locale request rejected/),
-				]),
+				runner: "failed",
+				verify: failed("Playwright errors during verify: 2"),
+				diagnostics: expect.arrayContaining([name, locale]),
+				release: "passed",
+				sessionCloses: 1,
 			});
 
 			expect(
 				profile(
-					"an earlier soft error stays outside a successful profile verification",
+					"earlier failures fail Playwright while a correct save passes verify",
 				),
 			).toMatchObject({
-				status: "failed",
-				errors: [earlier],
-				verify: { status: "passed" },
+				runner: "failed",
+				verify: passed,
+				diagnostics: expect.arrayContaining(connections),
+			});
+			expect(
+				profile("only the stale locale counts after two earlier failures"),
+			).toMatchObject({
+				runner: "failed",
+				verify: failed("Playwright errors during verify: 1"),
+				diagnostics: expect.arrayContaining([...connections, locale]),
 			});
 
-			const cleanup = profile(
-				"both stale fields remain visible when profile reset and session close fail",
-			);
-			expect(cleanup).toMatchObject({
-				...bothStale,
-				teardown: { status: "failed" },
-				release: { status: "failed" },
+			expect(
+				profile("a missing locale throws without hiding the stale name"),
+			).toMatchObject({
+				runner: "failed",
+				verify: failed("missing locale"),
+				diagnostics: expect.arrayContaining([
+					name,
+					expect.stringMatching(/^TypeError: missing locale/),
+				]),
 			});
-			expect(cleanup.errors).toEqual(
-				expect.arrayContaining([
+			expect(
+				profile("a rejected locale request leaves the stale name visible"),
+			).toMatchObject({
+				runner: "failed",
+				verify: failed("locale request rejected"),
+				diagnostics: expect.arrayContaining([
+					name,
+					expect.stringMatching(/^TypeError: locale request rejected/),
+				]),
+			});
+
+			expect(
+				profile("both stale fields remain visible when reset and close fail"),
+			).toMatchObject({
+				runner: "failed",
+				verify: failed("Playwright errors during verify: 2"),
+				diagnostics: expect.arrayContaining([
+					name,
+					locale,
 					expect.stringMatching(/^Error: profile reset failed/),
 					expect.stringMatching(/^Error: session close failed/),
 				]),
-			);
+				teardown: "failed",
+				release: "failed",
+			});
 		},
 	}),
 	15_000,

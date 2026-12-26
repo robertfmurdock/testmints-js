@@ -47,3 +47,13 @@ A member saves a profile. Verify the returned name and locale with Playwright’
 - `npm run check` passed lint, types and 170 tests outside the sandbox after the sandboxed
   browser suite failed. Reproduce the investigation with
   `npm test -- test/playwright.test.ts -t "profile diff"`.
+
+### 2026-12-26 — Review of the executable examples
+
+- Moved report extraction out of the assertions. The examples now show the runner and phase
+  verdicts side by side. The rejected lookup uses the same awaited read as a correct save.
+- Reproduced missed failures with temporary changes. Skipping close or closing twice now fails
+  the observed close count. Using the number of earlier errors as the new count reports two
+  instead of one. Replacing the original TypeError with a generic Error loses the native type.
+- Kept diagnostic order flexible. Reversing the report still shows all the relevant diffs.
+  The example names describe which errors survive, without promising a display order.

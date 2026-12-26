@@ -4,10 +4,11 @@ import { mint } from "../src/playwright.js";
 const requested = { name: "Ada", locale: "en-GB" };
 const stale = { name: "Grace", locale: "fr-FR" };
 
-function profileSession(overrides: Partial<typeof requested> = {}) {
+function profileSession(staleFields: Partial<typeof requested> = {}) {
 	return {
-		save: async (profile: typeof requested) => ({ ...profile, ...overrides }),
-		close: () => undefined,
+		save: (profile: typeof requested) => ({ ...profile, ...staleFields }),
+		readLocale: async (saved: typeof requested) => saved.locale,
+		close: () => console.log("profile session closed"),
 	};
 }
 
@@ -20,32 +21,25 @@ async function verifySoftly(checks: () => void | Promise<void>) {
 		throw new Error(`Playwright errors during verify: ${failures}`);
 }
 
-function checkProfile(saved: typeof requested) {
+function checkProfile(
+	saved: typeof requested,
+	session: ReturnType<typeof profileSession>,
+) {
 	return verifySoftly(async () => {
-		await expect
-			.soft(Promise.resolve(saved.name))
-			.resolves.toBe(requested.name);
-		expect.soft(saved.locale).toBe(requested.locale);
+		expect.soft(saved.name).toBe(requested.name);
+		const locale = await session.readLocale(saved);
+		expect.soft(locale).toBe(requested.locale);
 	});
 }
 
-test("saving a profile returns both requested fields", () =>
+test("both saved fields match", () =>
 	mint({
 		setup: () => profileSession(),
 		exercise: (session) => session.save(requested),
 		verify: checkProfile,
 	}));
 
-test("only the stale locale counts toward verify after an earlier soft error", async () => {
-	expect.soft("offline").toBe("online");
-	await mint({
-		setup: () => profileSession({ locale: stale.locale }),
-		exercise: (session) => session.save(requested),
-		verify: checkProfile,
-	});
-});
-
-test("saving a profile reports both stale fields", () =>
+test("both stale fields fail verify and the session closes once", () =>
 	mint({
 		setup: ({ scope }) =>
 			scope.using(
@@ -57,30 +51,13 @@ test("saving a profile reports both stale fields", () =>
 		verify: checkProfile,
 	}));
 
-test("a stale name remains visible when the locale lookup throws", () =>
-	mint({
-		setup: () => profileSession(stale),
-		exercise: (session) => session.save(requested),
-		verify: (saved) =>
-			verifySoftly(() => {
-				expect.soft(saved.name).toBe(requested.name);
-				throw new Error("locale lookup failed");
-			}),
-	}));
-
-test("a stale name remains visible when the locale lookup rejects", () =>
-	mint({
-		setup: () => profileSession(stale),
-		exercise: (session) => session.save(requested),
-		verify: (saved) =>
-			verifySoftly(async () => {
-				expect.soft(saved.name).toBe(requested.name);
-				await Promise.reject(new Error("locale request rejected"));
-			}),
-	}));
-
-test("an earlier soft error stays outside a successful profile verification", async () => {
+function checkConnections() {
 	expect.soft("offline").toBe("online");
+	expect.soft("disconnected").toBe("connected");
+}
+
+test("earlier failures fail Playwright while a correct save passes verify", async () => {
+	checkConnections();
 	await mint({
 		setup: () => profileSession(),
 		exercise: (session) => session.save(requested),
@@ -88,15 +65,50 @@ test("an earlier soft error stays outside a successful profile verification", as
 	});
 });
 
-test("both stale fields remain visible when profile reset and session close fail", () =>
+test("only the stale locale counts after two earlier failures", async () => {
+	checkConnections();
+	await mint({
+		setup: () => profileSession({ locale: stale.locale }),
+		exercise: (session) => session.save(requested),
+		verify: checkProfile,
+	});
+});
+
+test("a missing locale throws without hiding the stale name", () =>
+	mint({
+		setup: () => profileSession({ name: stale.name, locale: "" }),
+		exercise: (session) => session.save(requested),
+		verify: (saved) =>
+			verifySoftly(() => {
+				expect.soft(saved.name).toBe(requested.name);
+				if (!saved.locale) throw new TypeError("missing locale");
+			}),
+	}));
+
+test("a rejected locale request leaves the stale name visible", () =>
+	mint({
+		setup: () => ({
+			...profileSession({ name: stale.name }),
+			readLocale: async () => {
+				throw new TypeError("locale request rejected");
+			},
+		}),
+		exercise: (session) => session.save(requested),
+		verify: checkProfile,
+	}));
+
+test("both stale fields remain visible when reset and close fail", () =>
 	mint({
 		setup: ({ scope }) =>
 			scope.using(
 				"profile session",
-				() => profileSession(stale),
-				() => {
-					throw new Error("session close failed");
-				},
+				() => ({
+					...profileSession(stale),
+					close: () => {
+						throw new Error("session close failed");
+					},
+				}),
+				(session) => session.close(),
 			),
 		exercise: (session) => session.save(requested),
 		verify: checkProfile,
