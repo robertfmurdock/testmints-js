@@ -1,0 +1,37 @@
+# JMIN-13 — Make reporting failures easier to follow
+
+Follow-up to [JMIN-12](../work_completed/JMIN-12-review-recent-changes.md), requested by RoB
+on December 25, 2026.
+
+## Kind
+
+Delivery
+
+## Goal
+
+Make it clear who records a failed write and how it affects the saved run.
+
+## Flow
+
+One worker loses access to its event stream. Its attempts share a diagnostic. Another run
+can fail independently. The manifest preserves the runner verdict and identifies lost data.
+
+## Constraints and acceptance evidence
+
+- Keep the artifact format and runner APIs. Use real files and check both marker locations.
+- A global reset must fail the overlapping-run example. A permanent suppression after a failed
+  marker write must fail the recovery example.
+
+## Plan
+
+1. Separate producer failure handling from manifest assembly.
+2. Organize the examples around readers' questions and remove repeated filesystem setup.
+
+## Execution log
+
+- December 25, 2026 — Vitest constructs a sink per attempt. Playwright reuses a sink. The
+  producer path identifies the worker and run across sinks, even for copied contexts.
+- First pass — One worker-local object now owns duplicate suppression and the two marker
+  writes. Manifest discovery and writing are separate. Both adapters delegate finalization
+  errors to the manifest writer. The unchanged suite passed all 144 tests with `npm run check`.
+  `npm run build` and `git diff --check` passed.

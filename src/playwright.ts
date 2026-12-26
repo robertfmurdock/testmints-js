@@ -242,19 +242,12 @@ export class TestmintsPlaywrightReporter implements Reporter {
 	}
 
 	async onEnd(result: FullResult): Promise<void> {
-		try {
-			await this.#pendingResults;
-			await completeManifest(
-				this.#context,
-				this.#incomplete ? "incomplete" : "complete",
-				result.status,
-			);
-		} catch (error) {
-			console.error(
-				"Testmints reporting could not finalize its artifacts.",
-				error,
-			);
-		}
+		await this.#pendingResults;
+		await completeManifest(
+			this.#context,
+			this.#incomplete ? "incomplete" : "complete",
+			result.status,
+		);
 	}
 }
 

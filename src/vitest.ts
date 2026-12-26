@@ -152,18 +152,11 @@ class TestmintsReporter implements Reporter {
 	async onTestRunEnd(
 		...[, , reason]: Parameters<NonNullable<Reporter["onTestRunEnd"]>>
 	): Promise<void> {
-		try {
-			await completeManifest(
-				this.context,
-				this.#incomplete ? "incomplete" : "complete",
-				reason,
-			);
-		} catch (error) {
-			console.error(
-				"Testmints reporting could not finalize its artifacts.",
-				error,
-			);
-		}
+		await completeManifest(
+			this.context,
+			this.#incomplete ? "incomplete" : "complete",
+			reason,
+		);
 	}
 
 	async onTestCaseResult(

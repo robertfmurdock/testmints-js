@@ -36,36 +36,49 @@ export interface RunnerResultEvent {
 	error?: { name: string; message: string };
 }
 
-function producerFile(context: ReportingContext): string {
-	return resolve(
-		context.outputDir,
-		context.runId,
-		"events",
-		`producer-${process.pid}-${threadId}.ndjson`,
-	);
+const producer = `producer-${process.pid}-${threadId}`;
+
+function runDirectory(context: ReportingContext) {
+	return resolve(context.outputDir, context.runId);
 }
 
-function failureFileName(): string {
-	return `producer-${process.pid}-${threadId}.failure.json`;
+// Vitest creates a sink per attempt. All sinks writing the same stream share its first failure.
+class ProducerFailures {
+	readonly #reported = new Set<string>();
+
+	reset(directory: string) {
+		this.#reported.delete(directory);
+	}
+
+	async record(directory: string, error: unknown) {
+		if (this.#reported.has(directory)) return;
+		this.#reported.add(directory);
+		console.error("Testmints reporting could not write a phase event.", error);
+		const detail = JSON.stringify(runnerError(error));
+		const marker = `${producer}.failure.json`;
+		// The root copy survives removal of the events directory.
+		const copies = await Promise.allSettled([
+			writeFile(resolve(directory, "events", marker), detail),
+			writeFile(resolve(directory, marker), detail),
+		]);
+		// Known limit: if neither copy can be saved, the manifest can look complete.
+		// Let the next failed event try again.
+		if (copies.every((copy) => copy.status === "rejected"))
+			this.#reported.delete(directory);
+	}
 }
 
-function producerFailureFile(context: ReportingContext): string {
-	return resolve(context.outputDir, context.runId, "events", failureFileName());
-}
-
-function fallbackFailureFile(context: ReportingContext): string {
-	return resolve(context.outputDir, context.runId, failureFileName());
-}
-
-const reportedProducerFailures = new Set<string>();
+const producerFailures = new ProducerFailures();
 
 /** A Node-only, append-only sink; each Vitest worker owns its output file. */
 export class NdjsonEventSink implements EventSink {
+	readonly #directory: string;
 	readonly #file: string;
 	#ready: Promise<void> | undefined;
 
-	constructor(private readonly context: ReportingContext) {
-		this.#file = producerFile(context);
+	constructor(context: ReportingContext) {
+		this.#directory = runDirectory(context);
+		this.#file = resolve(this.#directory, "events", `${producer}.ndjson`);
 	}
 
 	async emit(event: TestmintEvent): Promise<void> {
@@ -77,61 +90,34 @@ export class NdjsonEventSink implements EventSink {
 			await appendFile(this.#file, `${JSON.stringify(event)}\n`, "utf8");
 		} catch (error) {
 			this.#ready = undefined;
-			await this.recordFailure(error);
+			await producerFailures.record(this.#directory, error);
 			throw error;
 		}
 	}
-
-	private async recordFailure(error: unknown): Promise<void> {
-		const failureFile = producerFailureFile(this.context);
-		if (reportedProducerFailures.has(failureFile)) return;
-		reportedProducerFailures.add(failureFile);
-		let persisted = false;
-		try {
-			console.error(
-				"Testmints reporting could not write a phase event.",
-				error,
-			);
-			const detail = JSON.stringify(runnerError(error));
-			// The root copy survives removal of the events directory.
-			for (const path of [failureFile, fallbackFailureFile(this.context)]) {
-				try {
-					await writeFile(path, detail, "utf8");
-					persisted = true;
-				} catch {
-					// Known limit: when no location is writable, such as a full disk or read-only run
-					// directory, the failure marker cannot persist and the manifest may stay complete.
-				}
-			}
-		} finally {
-			if (!persisted) reportedProducerFailures.delete(failureFile);
-		}
-	}
 }
 
-export async function startManifest(context: ReportingContext): Promise<void> {
-	reportedProducerFailures.delete(producerFailureFile(context));
-	const directory = resolve(context.outputDir, context.runId);
-	await mkdir(resolve(directory, "events"), { recursive: true });
-	await writeFile(
+function writeManifest(directory: string, manifest: RunManifest) {
+	return writeFile(
 		resolve(directory, "manifest.json"),
-		JSON.stringify({
-			v: 1,
-			runId: context.runId,
-			status: "running",
-			producerFiles: [],
-			failureFiles: [],
-		} satisfies RunManifest),
-		"utf8",
+		JSON.stringify(manifest),
 	);
 }
 
-export async function completeManifest(
-	context: ReportingContext,
-	status: "complete" | "incomplete",
-	verdict?: RunManifest["verdict"],
-): Promise<void> {
-	const directory = resolve(context.outputDir, context.runId);
+export async function startManifest(context: ReportingContext): Promise<void> {
+	const directory = runDirectory(context);
+	producerFailures.reset(directory);
+	await mkdir(resolve(directory, "events"), { recursive: true });
+	await writeManifest(directory, {
+		v: 1,
+		runId: context.runId,
+		status: "running",
+		producerFiles: [],
+		failureFiles: [],
+	});
+}
+
+async function recordedFiles(directory: string) {
+	let unreadable = false;
 	const producerFiles: string[] = [];
 	const failures = new Set<string>();
 	const events = resolve(directory, "events");
@@ -144,25 +130,30 @@ export async function completeManifest(
 					producerFiles.push(entry.name);
 			}
 		} catch {
-			status = "incomplete";
+			unreadable = true;
 		}
 	}
-	const failureFiles = [...failures];
-	reportedProducerFailures.delete(producerFailureFile(context));
-	if (failureFiles.length > 0) status = "incomplete";
+	return { producerFiles, failureFiles: [...failures], unreadable };
+}
+
+export async function completeManifest(
+	context: ReportingContext,
+	status: "complete" | "incomplete",
+	verdict?: RunManifest["verdict"],
+): Promise<void> {
+	const directory = runDirectory(context);
+	const { producerFiles, failureFiles, unreadable } =
+		await recordedFiles(directory);
+	producerFailures.reset(directory);
 	try {
-		await writeFile(
-			resolve(directory, "manifest.json"),
-			JSON.stringify({
-				v: 1,
-				runId: context.runId,
-				status,
-				...(verdict && { verdict }),
-				producerFiles,
-				failureFiles,
-			} satisfies RunManifest),
-			"utf8",
-		);
+		await writeManifest(directory, {
+			v: 1,
+			runId: context.runId,
+			status: unreadable || failureFiles.length > 0 ? "incomplete" : status,
+			...(verdict && { verdict }),
+			producerFiles,
+			failureFiles,
+		});
 	} catch (error) {
 		console.error(
 			"Testmints reporting could not finalize its artifacts.",
@@ -191,12 +182,14 @@ function runnerError(error: unknown): { name: string; message: string } {
 	if (error instanceof Error)
 		return { name: error.name, message: error.message };
 	if (error !== null && typeof error === "object") {
-		const candidate = error as { name?: unknown; message?: unknown };
 		return {
-			name: typeof candidate.name === "string" ? candidate.name : "Error",
+			name:
+				"name" in error && typeof error.name === "string"
+					? error.name
+					: "Error",
 			message:
-				typeof candidate.message === "string"
-					? candidate.message
+				"message" in error && typeof error.message === "string"
+					? error.message
 					: serializedDetail(error),
 		};
 	}
@@ -210,12 +203,7 @@ export async function appendRunnerResult(
 		"v" | "kind" | "runId" | "timestamp" | "error"
 	> & { error?: unknown },
 ): Promise<void> {
-	const file = resolve(
-		context.outputDir,
-		context.runId,
-		"events",
-		"runner.ndjson",
-	);
+	const file = resolve(runDirectory(context), "events", "runner.ndjson");
 	await mkdir(resolve(file, ".."), { recursive: true });
 	await appendFile(
 		file,
