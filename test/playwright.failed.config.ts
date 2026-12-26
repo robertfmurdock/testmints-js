@@ -7,7 +7,7 @@ const outputDir =
 
 export default defineConfig({
 	testDir: ".",
-	testMatch: "playwright.failed.spec.ts",
+	testMatch: ["playwright.failed.spec.ts", "playwright.profile.spec.ts"],
 	reporter: [
 		["json", { outputFile: resolve(outputDir, "native.json") }],
 		["list"],

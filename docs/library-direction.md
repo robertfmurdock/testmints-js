@@ -35,3 +35,20 @@ show that it:
 - continues to run teardown and resource cleanup;
 - retains cleanup failures alongside verification failures; and
 - provides diagnostics that remain useful in the target runner.
+
+### Playwright soft assertions (2026-12-26)
+
+Keep this integration local. In the [profile save example](../test/playwright.profile.spec.ts),
+Playwright's `expect.soft` reports both incorrect fields and fails the test. On its own it returns
+normally, so Testmints records a successful `verify`. Use the example's `verifySoftly` when the
+phase should fail too. Return its promise from `verify` and await asynchronous assertions inside it.
+
+The helper counts new errors on the current Playwright test while the checks run. It throws a
+summary only if the checks finish normally with new errors. A throw or rejection reaches Testmints
+unchanged. Playwright's report holds the individual diffs and any teardown and release errors.
+Separate Playwright attempts have separate error lists. Keep one verification active per test
+because overlapping work in the same test shares that list.
+
+Run `npm test -- test/playwright.test.ts -t "profile diff"` to check both reports. The inner
+Playwright suite deliberately fails. This example needs no core API or interpretation of returned
+application values.

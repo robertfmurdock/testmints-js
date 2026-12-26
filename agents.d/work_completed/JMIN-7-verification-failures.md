@@ -27,3 +27,23 @@ A member saves a profile. Verify the returned name and locale with Playwright’
 2. Deliver a runnable integration example and update the direction log with evidence for or against core support.
 
 ## Execution log
+
+### 2026-12-26
+
+- Ran the profile save with plain `expect.soft`. Playwright failed with both Ada/Grace and
+  en-GB/fr-FR diffs while the recorded verify phase passed. A subsequent throw failed verify.
+  Playwright also printed both reset and close errors alongside the diffs.
+- Kept [verifySoftly](../../test/playwright.profile.spec.ts) local to the example. It awaits the
+  checks and reports the increase in this test's error count on normal completion. Playwright
+  owns the diffs. Throws and rejections propagate unchanged. No application data or assertion
+  shapes enter the decision. See the [decision](../../docs/library-direction.md#playwright-soft-assertions-2026-12-26).
+- Ran the [integration example](../../test/playwright.test.ts) with two Playwright workers.
+  Removing the first native error left the count intact but failed the name diff assertion.
+  Removing finalization or skipping the await left verify passed and failed the phase assertion.
+  Restored each fault.
+- Fresh readers found the single-failure boundary and earlier-error attribution were weak.
+  Reproduced both surviving mistakes. The revised example catches a threshold of two and a
+  summary that counts the earlier offline error with the new locale failure.
+- `npm run check` passed lint, types and 170 tests outside the sandbox after the sandboxed
+  browser suite failed. Reproduce the investigation with
+  `npm test -- test/playwright.test.ts -t "profile diff"`.
