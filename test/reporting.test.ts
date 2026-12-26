@@ -10,7 +10,6 @@ import { readManifest } from "../src/reporting.js";
 import { mint } from "../src/vitest.js";
 import { TestmintsReporter } from "../src/vitest-reporter.js";
 import { captureInspector } from "./capture-inspector.js";
-import { captureOutcome, failureOf } from "./capture-outcome.js";
 import { captureReportingErrors } from "./capture-reporting-errors.js";
 import {
 	producerEvents,
@@ -191,21 +190,6 @@ test(
 			);
 			expect(new Set(attempts.map((attempt) => attempt.testId)).size).toBe(1);
 		},
-	}),
-);
-
-test(
-	"a Vitest afterAll disposal failure surfaces the shared resource error",
-	mint({
-		setup: ({ scope }) => temporaryDirectory(scope, "Vitest recordings"),
-		exercise: (directory) =>
-			captureOutcome(() =>
-				runVitest(directory, "test/fixtures/template-disposal.case.ts"),
-			),
-		verify: (outcome) =>
-			expect(String(failureOf(outcome))).toContain(
-				"suite could not close the profile service",
-			),
 	}),
 );
 

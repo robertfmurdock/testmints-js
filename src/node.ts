@@ -81,6 +81,8 @@ function decode(
 		case "resource.start":
 		case "resource.end":
 			if (
+				(event.preparationId !== undefined &&
+					typeof event.preparationId !== "string") ||
 				!Number.isSafeInteger(event.resourceId) ||
 				typeof event.label !== "string" ||
 				!["acquire", "release", "defer"].includes(event.operation)

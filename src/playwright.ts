@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { test as playwrightTest } from "@playwright/test";
 import type {
 	FullResult,
@@ -37,9 +37,26 @@ let producerSequence = 0;
 class PlaywrightEventSink implements EventSink {
 	#ready: Promise<void> | undefined;
 
+	// Worker teardown happens after Playwright copies the last test attachment.
+	readonly #run = process.env.TESTMINTS_PLAYWRIGHT_RUN;
+	readonly #shared =
+		this.#run &&
+		new NdjsonEventSink({
+			outputDir: dirname(this.#run),
+			runId: basename(this.#run),
+		});
+
 	constructor(readonly file: string) {}
 
 	async emit(event: Parameters<EventSink["emit"]>[0]): Promise<void> {
+		if (
+			this.#shared &&
+			this.#run &&
+			(event.kind === "resource.start" || event.kind === "resource.end") &&
+			event.preparationId !== undefined
+		) {
+			return this.#shared.emit({ ...event, runId: basename(this.#run) });
+		}
 		this.#ready ??= mkdir(dirname(this.file), { recursive: true }).then(
 			() => undefined,
 		);
@@ -172,7 +189,13 @@ export class TestmintsPlaywrightReporter implements Reporter {
 		this.#sink = new NdjsonEventSink(this.#context);
 	}
 
+	readonly #previousRun = process.env.TESTMINTS_PLAYWRIGHT_RUN;
+
 	onBegin() {
+		process.env.TESTMINTS_PLAYWRIGHT_RUN = resolve(
+			this.#context.outputDir,
+			this.#context.runId,
+		);
 		return this.#recording.start();
 	}
 
@@ -233,6 +256,9 @@ export class TestmintsPlaywrightReporter implements Reporter {
 	}
 
 	async onEnd(result: FullResult): Promise<void> {
+		if (this.#previousRun === undefined)
+			delete process.env.TESTMINTS_PLAYWRIGHT_RUN;
+		else process.env.TESTMINTS_PLAYWRIGHT_RUN = this.#previousRun;
 		await this.#pendingResults;
 		await this.#recording.finish(result.status);
 	}

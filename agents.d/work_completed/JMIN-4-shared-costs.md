@@ -18,7 +18,7 @@ Hold one initializer open until two attempts are waiting. Release it, start a th
 
 - Keep each elapsed setup duration intact. Link waits to the shared instance and count acquisition once even when setup intervals overlap.
 - Distinguish independent instances in one worker and fresh preparation after worker replacement. A retry can reuse an existing instance.
-- An unused template stays lazy. Leave hierarchy, rollback and disposal reporting to [JMIN-10](../work/JMIN-10-shared-disposal.md).
+- An unused template stays lazy. Leave hierarchy, rollback and disposal reporting to [JMIN-10](JMIN-10-shared-disposal.md).
 - Verify attribution with controlled synchronization, without timing thresholds or serialized shared values.
 
 ## Plan

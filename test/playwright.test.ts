@@ -232,16 +232,31 @@ test(
 );
 
 test(
-	"a Playwright worker shares one profile directory across tests and closes it at shutdown",
+	"Playwright saves one directory release at worker shutdown after two tests share it",
 	mint({
 		setup: ({ scope }) => temporaryDirectory(scope, "worker recordings"),
 		exercise: (directory) =>
-			runPlaywright(
-				directory,
-				"test/playwright.worker.config.ts",
-				"--reporter=list",
-			),
-		verify: ({ stdout }) => {
+			runPlaywright(directory, "test/playwright.worker.config.ts"),
+		verify: async ({ stdout }, directory) => {
+			const run = await readRun(await onlyRun(directory));
+			expect(run.incomplete).toBe(false);
+			expect(run.attempts).toHaveLength(2);
+			const [first, second] = run.attempts;
+			assert(first && second);
+			const directorySetup = expectFreshPreparation(run, first);
+			expectReuse(second, directorySetup);
+			expect(run.preparations).toHaveLength(1);
+			expect(directorySetup.resources).toMatchObject([
+				{
+					label: "profile directory",
+					acquisition: { status: "passed" },
+					release: { status: "passed" },
+				},
+			]);
+			const release = directorySetup.resources[0]?.releaseSeq;
+			const end = second.events.at(-1);
+			assert(end?.kind === "attempt.end" && release !== undefined);
+			expect(release).toBeGreaterThan(end.seq);
 			const events = Array.from(
 				stdout.matchAll(/profile directory: (open|read|close)/g),
 				([, event]) => event,

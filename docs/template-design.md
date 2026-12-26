@@ -314,3 +314,40 @@ shared value, setup tools, and the parent attempt context. Attempt cleanup unwin
 
 Disposal closes descendants before their parent and sibling subtrees in reverse extension order.
 Calling `adminMint.dispose()` closes that subtree.
+
+### Which resource failed to close?
+
+In the [Vitest example](../test/shared-disposal.test.ts), the profiles page spends 2 ms in
+teardown and the permissions page spends 5 ms. Both pass. Closing the admin client
+fails after 7 ms. Its parent service still closes in 11 ms. Vitest reports the suite failure.
+The [unused sibling](../test/fixtures/template-disposal.case.ts) never opens a client.
+
+Read each preparation once, even when several attempts point to it through `sharedUses`.
+Resource IDs are local to a preparation. Compare `releaseSeq` within one producer to see which
+release finished first. For the example above, the two pages share one worker.
+
+```ts
+const run = await readRun(".testmints/run-…");
+const releases = run.preparations.flatMap(({ preparationId, resources }) =>
+	resources.map((resource) => ({ preparationId, ...resource })),
+);
+for (const resource of releases) {
+	if (resource.release?.status === "unknown")
+		console.log(resource.label, "release unknown");
+}
+const finished = releases.filter(
+	(resource) => resource.releaseSeq !== undefined,
+);
+finished.sort((a, b) => (a.releaseSeq ?? 0) - (b.releaseSeq ?? 0));
+for (const { preparationId, label, release } of finished)
+	console.log(preparationId, label, release?.status, release?.durationMs);
+```
+
+Acquisition time is already part of preparation. A failed preparation records its
+[immediate rollback](../test/shared-disposal.test.ts) separately. The first caller waits for
+rollback before receiving the rejection. Later callers reuse that rejection. Disposal leaves
+those resources alone. Neither rollback nor disposal adds time to an attempt's teardown.
+
+If a worker stops after a recorded acquisition and no release result survives, the reader
+marks the run incomplete and reports an unknown release without a duration. Older recordings
+without resource events have empty preparation resource lists.

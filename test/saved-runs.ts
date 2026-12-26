@@ -6,6 +6,7 @@ import type { ResourceScope, TestmintEvent } from "../src/index.js";
 import { type RunnerResultEvent, readManifest } from "../src/reporting.js";
 import type { SuiteTest } from "./fixtures/board-suite.case.js";
 import type { ProfileTest } from "./fixtures/shared-login.case.js";
+import type { AdminPages } from "./fixtures/template-disposal.case.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
 const run = promisify(execFile);
@@ -62,6 +63,12 @@ export function runVitestWithConfig(
 	...args: string[]
 ) {
 	return runVitestWith({}, outputDir, args, config);
+}
+
+export function runAdminPages(directory: string, suite: AdminPages) {
+	return runVitestWith({ ADMIN_PAGES: JSON.stringify(suite) }, directory, [
+		"test/fixtures/template-disposal.case.ts",
+	]);
 }
 
 function runVitestWith(

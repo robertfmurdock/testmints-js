@@ -16,7 +16,7 @@ interface History {
 export type SharedPreparation = Pick<
 	Extract<TestmintEvent, { kind: "shared.prepare" }>,
 	"preparationId" | "producerId" | "status" | "durationMs"
->;
+> & { resources: (AttemptResource & { releaseSeq?: number })[] };
 
 export interface RunAttempt extends History {
 	producerId: string | undefined;
@@ -34,9 +34,19 @@ export async function summarizeRun(
 	diagnostics: string[] = [],
 ) {
 	const preparations = new Map<string, SharedPreparation>();
+	const sharedResources = new Map<string, TestmintEvent[]>();
 	const histories = new Map<string, History>();
 	const testResults: RunnerResultEvent[] = [];
 	for await (const event of events) {
+		if (
+			(event.kind === "resource.start" || event.kind === "resource.end") &&
+			event.preparationId !== undefined
+		) {
+			const operations = sharedResources.get(event.preparationId) ?? [];
+			operations.push(event);
+			sharedResources.set(event.preparationId, operations);
+			continue;
+		}
 		if (event.kind === "shared.prepare") {
 			const { preparationId, producerId, status, durationMs } = event;
 			if (preparations.has(preparationId))
@@ -44,6 +54,7 @@ export async function summarizeRun(
 			preparations.set(preparationId, {
 				preparationId,
 				producerId,
+				resources: [],
 				status,
 				durationMs,
 			});
@@ -63,6 +74,31 @@ export async function summarizeRun(
 		}
 		if (event.kind === "runner.result") history.results.push(event);
 		else history.events.push(event);
+	}
+	for (const [id, operations] of sharedResources) {
+		const preparation = preparations.get(id);
+		if (
+			!preparation ||
+			operations.some((event) => event.producerId !== preparation.producerId)
+		) {
+			diagnostics.push(
+				`Missing matching shared preparation ${id} for resources`,
+			);
+			continue;
+		}
+		operations.sort((a, b) => a.seq - b.seq);
+		const { resources, incomplete } = summarizeRecording(operations);
+		if (incomplete)
+			diagnostics.push(`Incomplete resources for shared preparation ${id}`);
+		const releases = new Map<number, number>();
+		for (const event of operations) {
+			if (event.kind === "resource.end" && event.operation !== "acquire")
+				releases.set(event.resourceId, event.seq);
+		}
+		preparation.resources = resources.map((resource) => {
+			const releaseSeq = releases.get(resource.resourceId);
+			return releaseSeq === undefined ? resource : { ...resource, releaseSeq };
+		});
 	}
 	const attempts = Array.from(histories.values(), (history) =>
 		summarize(history, diagnostics),

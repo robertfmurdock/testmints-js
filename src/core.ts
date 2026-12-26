@@ -49,6 +49,7 @@ export interface PhaseEndedEvent extends EventBase {
 }
 
 interface ResourceOperation {
+	preparationId?: string;
 	resourceId: number;
 	label: string;
 	operation: "acquire" | "release" | "defer";
@@ -406,13 +407,14 @@ function validateInitializer(options: unknown, isRoot: boolean) {
 
 class TemplateLifetime {
 	readonly #initializer: ReturnType<typeof validateInitializer>;
-	readonly #scope = new CleanupScope();
+	#scope: CleanupScope | undefined;
 	readonly #active = new Set<Promise<void>>();
 	readonly #children = new Set<TemplateLifetime>();
 	#preparation: Promise<unknown> | undefined;
 	#preparationId: string | undefined;
 	#settled = false;
 	#disposal: Promise<void> | undefined;
+	readonly #writes: Promise<void>[] = [];
 
 	constructor(
 		options: unknown,
@@ -478,7 +480,13 @@ class TemplateLifetime {
 		const args: unknown[] = [];
 		if (this.parent !== undefined) args.push(await this.parent.#prepare());
 		if (prepare === undefined) return args[0];
-		if (this.managed) args.push({ scope: this.#scope });
+		if (this.managed) {
+			this.#scope = new CleanupScope(
+				this.#preparationId ? emitter : undefined,
+				this.#preparationId,
+			);
+			args.push({ scope: this.#scope });
+		}
 		const started = performance.now();
 		const finish = (status: SharedPreparation["status"]) => {
 			if (emitter && this.#preparationId)
@@ -495,7 +503,7 @@ class TemplateLifetime {
 			return value;
 		} catch (error) {
 			finish("failed");
-			const cleanupErrors = await this.#scope.close(cleanupTools());
+			const cleanupErrors = await this.#releaseResources();
 			if (cleanupErrors.length === 0) throw error;
 			throw new AggregateError(
 				[error, ...cleanupErrors],
@@ -547,7 +555,25 @@ class TemplateLifetime {
 		return context;
 	}
 
-	#dispose(): Promise<void> {
+	async #releaseResources() {
+		const scope = this.#scope;
+		if (!scope) return [];
+		this.#scope = undefined;
+		const errors = await scope.close(cleanupTools());
+		if (scope.emitter) this.#writes.push(scope.emitter.flush());
+		return errors;
+	}
+
+	async #dispose(): Promise<void> {
+		try {
+			await this.#beginClose();
+		} finally {
+			// A sink may need the parent to close before it can finish a child write.
+			await Promise.all(this.#writes);
+		}
+	}
+
+	#beginClose(): Promise<void> {
 		this.#disposal ??= Promise.resolve().then(() => this.#close());
 		return this.#disposal;
 	}
@@ -556,13 +582,14 @@ class TemplateLifetime {
 		const errors: unknown[] = [];
 		for (const child of [...this.#children].reverse()) {
 			try {
-				await child.#dispose();
+				await child.#beginClose();
 			} catch (error) {
 				errors.push(error);
 			}
+			this.#writes.push(...child.#writes);
 		}
 		await Promise.all(this.#active);
-		errors.push(...(await this.#scope.close(cleanupTools())));
+		errors.push(...(await this.#releaseResources()));
 		if (this.parent !== undefined) this.parent.#children.delete(this);
 		if (errors.length === 1) throw errors[0];
 		if (errors.length > 1)
@@ -605,7 +632,10 @@ function cleanupTools(): CleanupTools {
 class CleanupScope implements ResourceScope {
 	#nextId = 0;
 
-	constructor(readonly emitter?: EventEmitter) {}
+	constructor(
+		readonly emitter?: EventEmitter,
+		private readonly preparationId?: string,
+	) {}
 
 	readonly #releases: Array<{
 		operation: ResourceOperation | undefined;
@@ -677,6 +707,7 @@ class CleanupScope implements ResourceScope {
 	private operation(label: string, operation: ResourceOperation["operation"]) {
 		if (!this.emitter) return undefined;
 		return {
+			...(this.preparationId && { preparationId: this.preparationId }),
 			resourceId: ++this.#nextId,
 			label: typeof label === "string" ? label : "",
 			operation,
@@ -736,6 +767,10 @@ class EventEmitter {
 		private readonly context: EventContext | undefined,
 		private readonly nextSequence: (() => number) | undefined,
 	) {}
+
+	flush() {
+		return this.#pending;
+	}
 
 	newPreparationId() {
 		try {
