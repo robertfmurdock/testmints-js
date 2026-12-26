@@ -66,27 +66,20 @@ function recordedRun(saved: SavedRun): RecordedRun {
 function outcomeOf(saved: SavedRun, testId: string): Outcome {
 	const attempts = saved.attempts.filter((a) => a.testId === testId);
 	const results = saved.testResults.filter((r) => r.testId === testId);
-	const anyFailed = attempts.some((a) => a.status === "failed");
 	if (results.some((r) => r.status === "failed")) return "failed";
 	const lastCompleted = attempts.findLast((a) => a.status !== "incomplete");
 	if (lastCompleted?.status === "failed") return "failed";
-	if (attempts.length > 1) {
-		if (results.some((r) => r.status === "skipped")) return "skipped";
-		if (attempts.some((a) => a.status === "passed")) return "retried";
-		return anyFailed ? "failed" : "incomplete";
-	}
 	if (results.some((r) => r.status === "skipped")) return "skipped";
-	const [recorded] = [...attempts, ...results];
+	if (attempts.length > 1) return lastCompleted ? "retried" : "incomplete";
+	const recorded = attempts[0] ?? results[0];
 	if (recorded?.status !== "passed") return recorded?.status ?? "incomplete";
 	const phases = attempts[0]?.phases ?? [];
-	const expectedPhases = ["exercise", "setup", "teardown", "verify"];
+	const expectedPhases = ["setup", "exercise", "verify", "teardown"];
 	const timed =
 		phases.length === expectedPhases.length &&
-		phases.every((phase) => phase.status === "passed") &&
-		phases
-			.map((phase) => phase.phase)
-			.toSorted()
-			.join() === expectedPhases.join();
+		expectedPhases.every((name) =>
+			phases.some((phase) => phase.phase === name && phase.status === "passed"),
+		);
 	return timed ? "passed" : "passed without timings";
 }
 
@@ -102,21 +95,16 @@ function compareWorkload() {
 			before: before.map((run) => presenceIn(run, title)),
 			after: after.map((run) => presenceIn(run, title)),
 		};
-		if (outcomes.before.every(isAbsent)) {
-			const addedReason = reasonFor(outcomes.after);
-			if (addedReason)
-				notCompared.push({ title, reason: addedReason, ...outcomes });
-			else added.push(title);
-		} else if (outcomes.after.every(isAbsent)) {
-			const removedReason = reasonFor(outcomes.before);
-			if (removedReason)
-				notCompared.push({ title, reason: removedReason, ...outcomes });
-			else removed.push(title);
-		} else {
-			const reason = reasonFor([...outcomes.before, ...outcomes.after]);
-			if (reason) notCompared.push({ title, reason, ...outcomes });
-			else compared.push(title);
-		}
+		const isNew = outcomes.before.every(isAbsent);
+		const isGone = outcomes.after.every(isAbsent);
+		const reason = reasonFor([
+			...(isNew ? [] : outcomes.before),
+			...(isGone ? [] : outcomes.after),
+		]);
+		if (reason) notCompared.push({ title, reason, ...outcomes });
+		else if (isNew) added.push(title);
+		else if (isGone) removed.push(title);
+		else compared.push(title);
 	}
 	const incompleteRuns = runs
 		.filter(({ saved }) => saved.incomplete)
@@ -136,43 +124,18 @@ function presenceIn(run: RecordedRun, title: string): Presence {
 }
 
 function reasonFor(presences: Presence[]) {
-	const reasonOrder = [
-		"several tests",
-		"failed",
-		"skipped",
-		"retried",
-		"absent",
-		"incomplete",
-		"passed without timings",
-		"unknown",
-	] as const satisfies readonly Presence[];
-	for (const presence of reasonOrder) {
-		const reason = reasonForPresence(presence);
-		if (reason && presences.includes(presence)) return reason;
-	}
-}
-
-function reasonForPresence(presence: Presence): string | undefined {
-	switch (presence) {
-		case "passed":
-			return undefined;
-		case "failed":
-			return "failed in at least one run";
-		case "skipped":
-			return "skipped in at least one run";
-		case "retried":
-			return "retried in at least one run";
-		case "incomplete":
-			return "interrupted in at least one run";
-		case "passed without timings":
-			return "lacks phase timings in at least one run";
-		case "absent":
-			return "missing from at least one run";
-		case "unknown":
-			return "unknown in an interrupted run";
-		case "several tests":
-			return "several tests share this title";
-	}
+	// The first matching reason leads the report. Both sides still show every outcome.
+	const reasons: [Presence, string][] = [
+		["several tests", "several tests share this title"],
+		["failed", "failed in at least one run"],
+		["skipped", "skipped in at least one run"],
+		["retried", "retried in at least one run"],
+		["absent", "missing from at least one run"],
+		["incomplete", "interrupted in at least one run"],
+		["passed without timings", "lacks phase timings in at least one run"],
+		["unknown", "unknown in an interrupted run"],
+	];
+	return reasons.find(([presence]) => presences.includes(presence))?.[1];
 }
 
 function isAbsent(presence: Presence) {

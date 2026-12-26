@@ -58,7 +58,6 @@ function fallbackFailureFile(context: ReportingContext): string {
 }
 
 const reportedProducerFailures = new Set<string>();
-const pendingProducerFailures = new Set<string>();
 
 /** A Node-only, append-only sink; each Vitest worker owns its output file. */
 export class NdjsonEventSink implements EventSink {
@@ -85,18 +84,16 @@ export class NdjsonEventSink implements EventSink {
 
 	private async recordFailure(error: unknown): Promise<void> {
 		const failureFile = producerFailureFile(this.context);
-		if (
-			reportedProducerFailures.has(failureFile) ||
-			pendingProducerFailures.has(failureFile)
-		)
-			return;
-		pendingProducerFailures.add(failureFile);
-		console.error("Testmints reporting could not write a phase event.", error);
-		const detail = JSON.stringify(runnerError(error));
+		if (reportedProducerFailures.has(failureFile)) return;
+		reportedProducerFailures.add(failureFile);
 		let persisted = false;
 		try {
-			// Save the marker with the events and at the run root so neither is lost when the
-			// events directory is removed.
+			console.error(
+				"Testmints reporting could not write a phase event.",
+				error,
+			);
+			const detail = JSON.stringify(runnerError(error));
+			// The root copy survives removal of the events directory.
 			for (const path of [failureFile, fallbackFailureFile(this.context)]) {
 				try {
 					await writeFile(path, detail, "utf8");
@@ -107,15 +104,13 @@ export class NdjsonEventSink implements EventSink {
 				}
 			}
 		} finally {
-			pendingProducerFailures.delete(failureFile);
+			if (!persisted) reportedProducerFailures.delete(failureFile);
 		}
-		if (persisted) reportedProducerFailures.add(failureFile);
 	}
 }
 
 export async function startManifest(context: ReportingContext): Promise<void> {
-	reportedProducerFailures.clear();
-	pendingProducerFailures.clear();
+	reportedProducerFailures.delete(producerFailureFile(context));
 	const directory = resolve(context.outputDir, context.runId);
 	await mkdir(resolve(directory, "events"), { recursive: true });
 	await writeFile(
@@ -137,43 +132,23 @@ export async function completeManifest(
 	verdict?: RunManifest["verdict"],
 ): Promise<void> {
 	const directory = resolve(context.outputDir, context.runId);
+	const producerFiles: string[] = [];
+	const failures = new Set<string>();
 	const events = resolve(directory, "events");
-	let producerFiles: string[] = [];
-	let failureFiles: string[] = [];
-	try {
-		const entries = await readdir(events, { withFileTypes: true });
-		producerFiles = entries
-			.filter(
-				(entry) =>
-					entry.isFile() &&
-					entry.name.startsWith("producer-") &&
-					entry.name.endsWith(".ndjson"),
-			)
-			.map((entry) => entry.name);
-		failureFiles = entries
-			.filter(
-				(entry) =>
-					entry.isFile() &&
-					entry.name.startsWith("producer-") &&
-					entry.name.endsWith(".failure.json"),
-			)
-			.map((entry) => entry.name);
-	} catch {
-		status = "incomplete";
+	for (const location of [events, directory]) {
+		try {
+			for (const entry of await readdir(location, { withFileTypes: true })) {
+				if (!entry.isFile() || !entry.name.startsWith("producer-")) continue;
+				if (entry.name.endsWith(".failure.json")) failures.add(entry.name);
+				if (location === events && entry.name.endsWith(".ndjson"))
+					producerFiles.push(entry.name);
+			}
+		} catch {
+			status = "incomplete";
+		}
 	}
-	try {
-		const fallbackFiles = (await readdir(directory, { withFileTypes: true }))
-			.filter(
-				(entry) =>
-					entry.isFile() &&
-					entry.name.startsWith("producer-") &&
-					entry.name.endsWith(".failure.json"),
-			)
-			.map((entry) => entry.name);
-		failureFiles = [...new Set([...failureFiles, ...fallbackFiles])];
-	} catch {
-		status = "incomplete";
-	}
+	const failureFiles = [...failures];
+	reportedProducerFailures.delete(producerFailureFile(context));
 	if (failureFiles.length > 0) status = "incomplete";
 	try {
 		await writeFile(

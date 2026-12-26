@@ -42,6 +42,8 @@ bits. It ignores directory entries and archive metadata such as timestamps, owne
 compression, and other permission bits. The manifest is compared as JSON with its top-level
 `version` and `devDependencies` removed. README and LICENSE changes count.
 
-An identical package skips publication and creates no Git tag. A changed package is published with
-npm OIDC, confirmed in the registry, and then tagged. A registry or comparison error fails the
-release. A confirmed absent package can proceed only when `0.0.0` is the sole stable Git tag.
+An identical package skips publication and creates no Git tag. For a changed package, CI first runs Tagger
+with `--dry-run=true` for the candidate version. If that succeeds, CI publishes with npm OIDC,
+confirms the version in the registry and pushes only the requested release tag.
+A registry or comparison error fails the release. A confirmed absent package can proceed only
+when `0.0.0` is the sole stable Git tag.

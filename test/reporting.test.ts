@@ -35,6 +35,32 @@ import {
 } from "./saved-runs.js";
 import { temporaryDirectory } from "./temporary-directory.js";
 
+function captureReportingErrors(scope: ResourceScope) {
+	const reportingError = vi
+		.spyOn(console, "error")
+		.mockImplementation(() => undefined);
+	scope.defer("restore console error", () => reportingError.mockRestore());
+	return reportingError;
+}
+
+function attemptStart(
+	context: ReportingContext,
+	attemptId: string,
+	seq: number,
+) {
+	return {
+		v: 1 as const,
+		kind: "attempt.start" as const,
+		runId: context.runId,
+		producerId: "test-producer",
+		attemptId,
+		testId: `test-${attemptId}`,
+		title: "downloads the invoice",
+		seq,
+		timestamp: new Date().toISOString(),
+	};
+}
+
 /** Build the plugin's reporter and context for a real output dir, restoring console.error afterward. */
 async function captureReporter(
 	scope: ResourceScope,
@@ -44,10 +70,7 @@ async function captureReporter(
 	reporter: Reporter;
 	reportingError: ReturnType<typeof vi.spyOn>;
 }> {
-	const reportingError = vi
-		.spyOn(console, "error")
-		.mockImplementation(() => undefined);
-	scope.defer("restore console error", () => reportingError.mockRestore());
+	const reportingError = captureReportingErrors(scope);
 	const plugin = testmintsVitest({ outputDir });
 	if (typeof plugin.config !== "function")
 		throw new Error("Expected plugin config hook");
@@ -225,10 +248,12 @@ test(
 test(
 	"retrying a minted test keeps one test ID and distinct attempt IDs",
 	mint({
-		setup: async ({ scope }) => {
-			const directory = await recordSuite(scope, "passed", [
+		setup: ({ scope }) => scope,
+		exercise: (scope) =>
+			recordSuite(scope, "passed", [
 				{ title: "draws a trend", behavior: "passes on retry" },
-			]);
+			]),
+		verify: async (directory) => {
 			const manifest = await readManifest(directory);
 			const events = (
 				await Promise.all(
@@ -237,10 +262,7 @@ test(
 					),
 				)
 			).flat();
-			return events.filter((event) => event.kind === "attempt.start");
-		},
-		exercise: (attempts) => attempts,
-		verify: (attempts) => {
+			const attempts = events.filter((event) => event.kind === "attempt.start");
 			expect(attempts).toHaveLength(2);
 			expect(new Set(attempts.map((attempt) => attempt.attemptId)).size).toBe(
 				2,
@@ -273,10 +295,7 @@ test(
 				scope,
 				"blocked Vitest producer",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			const context = { outputDir, runId: "run-health" };
 			await startManifest(context);
 			const events = resolve(context.outputDir, context.runId, "events");
@@ -291,17 +310,7 @@ test(
 		},
 		exercise: async ({ context, sink }) => {
 			const outcome = await captureOutcome(() =>
-				sink.emit({
-					v: 1,
-					kind: "attempt.start",
-					runId: context.runId,
-					producerId: "test-producer",
-					attemptId: "test-attempt",
-					testId: "test-id",
-					title: "test title",
-					seq: 0,
-					timestamp: new Date().toISOString(),
-				}),
+				sink.emit(attemptStart(context, "test-attempt", 0)),
 			);
 			await completeManifest(context, "complete");
 			return outcome;
@@ -345,11 +354,13 @@ test(
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(scope, "running manifest");
 			const context = { outputDir, runId: "run-running" };
-			await startManifest(context);
-			return await readManifest(resolve(outputDir, context.runId));
+			return context;
 		},
-		exercise: (manifest) => manifest,
-		verify: (manifest) => {
+		exercise: startManifest,
+		verify: async (_, context) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
 			expect(manifest).toMatchObject({
 				status: "running",
 				producerFiles: [],
@@ -374,18 +385,11 @@ test(
 			);
 			await rm(manifestPath, { force: true });
 			await mkdir(manifestPath, { recursive: true });
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			return { context, reportingError };
 		},
-		exercise: async ({ context }) => {
-			await captureOutcome(() =>
-				completeManifest(context, "complete", "passed"),
-			);
-		},
-		verify: async (_, { reportingError }) => {
+		exercise: ({ context }) => completeManifest(context, "complete", "passed"),
+		verify: (_, { reportingError }) => {
 			expect(reportingError).toHaveBeenCalledExactlyOnceWith(
 				"Testmints reporting could not finalize its artifacts.",
 				expect.any(Error),
@@ -403,17 +407,8 @@ test(
 				"partial producer failure",
 			);
 			const context = { outputDir, runId: "run-partial" };
-			const event = (attemptId: string, seq: number) => ({
-				v: 1 as const,
-				kind: "attempt.start" as const,
-				runId: context.runId,
-				producerId: "test-producer",
-				attemptId,
-				testId: "test-id",
-				title: "test title",
-				seq,
-				timestamp: new Date().toISOString(),
-			});
+			const event = (attemptId: string, seq: number) =>
+				attemptStart(context, attemptId, seq);
 			await startManifest(context);
 			const sink = new NdjsonEventSink(context);
 			await sink.emit(event("saved-attempt", 0));
@@ -426,10 +421,7 @@ test(
 			await chmod(events, 0o555);
 			scope.defer("restore producer file", () => chmod(producerPath, 0o644));
 			scope.defer("restore events directory", () => chmod(events, 0o755));
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			return { context, sink, event, reportingError };
 		},
 		exercise: async ({ context, sink, event }) => {
@@ -461,13 +453,13 @@ test(
 			const outputDir = await temporaryDirectory(scope, "empty Vitest run");
 			const context = { outputDir, runId: "run-empty" };
 			await startManifest(context);
-			await completeManifest(context, "complete", "passed");
-			return {
-				manifest: await readManifest(resolve(outputDir, context.runId)),
-			};
+			return context;
 		},
-		exercise: ({ manifest }) => manifest,
-		verify: (manifest) => {
+		exercise: (context) => completeManifest(context, "complete", "passed"),
+		verify: async (_, context) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
 			expect(manifest).toMatchObject({
 				status: "complete",
 				verdict: "passed",
@@ -489,11 +481,13 @@ test(
 				recursive: true,
 				force: true,
 			});
-			await completeManifest(context, "complete", "passed");
-			return await readManifest(resolve(outputDir, context.runId));
+			return context;
 		},
-		exercise: (manifest) => manifest,
-		verify: (manifest) => {
+		exercise: (context) => completeManifest(context, "complete", "passed"),
+		verify: async (_, context) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
 			expect(manifest).toMatchObject({
 				status: "incomplete",
 				verdict: "passed",
@@ -505,24 +499,29 @@ test(
 );
 
 test(
-	"an unreadable run directory makes a completed manifest incomplete",
+	"an unreadable run directory leaves the manifest incomplete but keeps readable producer files",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(scope, "unreadable run root");
 			const context = { outputDir, runId: "run-unreadable-root" };
 			await startManifest(context);
 			const runDirectory = resolve(outputDir, context.runId);
+			await new NdjsonEventSink(context).emit(
+				attemptStart(context, "saved", 0),
+			);
 			await chmod(runDirectory, 0o311);
 			scope.defer("restore run directory", () => chmod(runDirectory, 0o755));
-			await completeManifest(context, "complete", "passed");
-			return await readManifest(runDirectory);
+			return context;
 		},
-		exercise: (manifest) => manifest,
-		verify: (manifest) => {
+		exercise: (context) => completeManifest(context, "complete", "passed"),
+		verify: async (_, context) => {
+			const manifest = await readManifest(
+				resolve(context.outputDir, context.runId),
+			);
 			expect(manifest).toMatchObject({
 				status: "incomplete",
 				verdict: "passed",
-				producerFiles: [],
+				producerFiles: [`producer-${process.pid}-${threadId}.ndjson`],
 				failureFiles: [],
 			});
 		},
@@ -547,12 +546,7 @@ for (const scenario of [
 					scope,
 					"restricted events directory",
 				);
-				const reportingError = vi
-					.spyOn(console, "error")
-					.mockImplementation(() => undefined);
-				scope.defer("restore console error", () =>
-					reportingError.mockRestore(),
-				);
+				captureReportingErrors(scope);
 				const context = { outputDir, runId: "run-restricted" };
 				await startManifest(context);
 				const events = resolve(context.outputDir, context.runId, "events");
@@ -563,17 +557,7 @@ for (const scenario of [
 			},
 			exercise: async ({ context, sink }) => {
 				const outcome = await captureOutcome(() =>
-					sink.emit({
-						v: 1,
-						kind: "attempt.start",
-						runId: context.runId,
-						producerId: "test-producer",
-						attemptId: "test-attempt",
-						testId: "test-id",
-						title: "test title",
-						seq: 0,
-						timestamp: new Date().toISOString(),
-					}),
+					sink.emit(attemptStart(context, "test-attempt", 0)),
 				);
 				await completeManifest(context, "complete");
 				return {
@@ -602,6 +586,9 @@ test(
 			const outputDir = await temporaryDirectory(scope, "runner error detail");
 			const context = { outputDir, runId: "run-error" };
 			await startManifest(context);
+			return context;
+		},
+		exercise: async (context) => {
 			await appendRunnerResult(context, {
 				testId: "test-1",
 				title: "report.test.ts > validates the invoice",
@@ -624,17 +611,11 @@ test(
 					code: 43,
 				},
 			});
-			return await readFile(
-				resolve(outputDir, context.runId, "events", "runner.ndjson"),
-				"utf8",
-			);
 		},
-		exercise: (events) =>
-			events
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line)),
-		verify: (events) => {
+		verify: async (_, context) => {
+			const events = await runnerResults(
+				resolve(context.outputDir, context.runId),
+			);
 			expect(events).toMatchObject([
 				{
 					status: "failed",
@@ -704,46 +685,53 @@ test(
 );
 
 test(
-	"repeated producer failures are logged once while the marker is pending and after it persists",
+	"overlapping runs each log a producer failure once and keep their own marker",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
 				scope,
 				"repeated producer failure",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			const context = { outputDir, runId: "run-repeated" };
 			await startManifest(context);
 			const events = resolve(outputDir, context.runId, "events");
 			await chmod(events, 0o555);
 			scope.defer("restore events directory", () => chmod(events, 0o755));
-			return { context, reportingError };
+			const otherRun = { ...context, runId: "other-run" };
+			const otherEvents = resolve(outputDir, otherRun.runId, "events");
+			await mkdir(otherEvents, { recursive: true });
+			await chmod(otherEvents, 0o555);
+			scope.defer("restore other events directory", () =>
+				chmod(otherEvents, 0o755),
+			);
+			return { context, otherRun, reportingError };
 		},
-		exercise: async ({ context }) => {
+		exercise: async ({ context, otherRun }) => {
 			const emit = (attemptId: string, seq: number) =>
-				new NdjsonEventSink(context).emit({
-					v: 1,
-					kind: "attempt.start",
-					runId: context.runId,
-					producerId: "test-producer",
-					attemptId,
-					testId: `test-${attemptId}`,
-					title: "test title",
-					seq,
-					timestamp: new Date().toISOString(),
-				});
+				new NdjsonEventSink(context).emit(
+					attemptStart(context, attemptId, seq),
+				);
 			const failures = await Promise.all([
 				captureOutcome(() => emit("first", 0)),
 				captureOutcome(() => emit("second", 1)),
 			]);
+			await startManifest(otherRun);
+			const otherSink = new NdjsonEventSink(otherRun);
+			failures.push(
+				await captureOutcome(() =>
+					otherSink.emit(attemptStart(otherRun, "other", 0)),
+				),
+			);
+			await completeManifest(otherRun, "complete");
 			failures.push(await captureOutcome(() => emit("third", 2)));
 			await completeManifest(context, "complete");
 			return {
 				errors: failures.map((failure) => failureOf(failure)),
 				manifest: await readManifest(resolve(context.outputDir, context.runId)),
+				otherManifest: await readManifest(
+					resolve(otherRun.outputDir, otherRun.runId),
+				),
 				marker: JSON.parse(
 					await readFile(
 						resolve(
@@ -756,9 +744,14 @@ test(
 				),
 			};
 		},
-		verify: ({ errors, manifest, marker }, { reportingError }) => {
+		verify: (
+			{ errors, manifest, otherManifest, marker },
+			{ reportingError },
+		) => {
 			expect(errors.every((error) => error !== undefined)).toBe(true);
-			expect(reportingError).toHaveBeenCalledTimes(1);
+			expect(otherManifest.status).toBe("incomplete");
+			expect(otherManifest.failureFiles).toHaveLength(1);
+			expect(reportingError).toHaveBeenCalledTimes(2);
 			expect(marker).toMatchObject({
 				name: "Error",
 				message: expect.stringContaining("EACCES"),
@@ -772,17 +765,14 @@ test(
 );
 
 test(
-	"a new run start clears failure dedup so a repeated failure is logged again",
+	"restarting the same run logs the first producer failure again",
 	mint({
 		setup: async ({ scope }) => {
 			const outputDir = await temporaryDirectory(
 				scope,
 				"repeated run producer failure",
 			);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			const context = { outputDir, runId: "run-repeated-run" };
 			await startManifest(context);
 			const events = resolve(outputDir, context.runId, "events");
@@ -792,17 +782,9 @@ test(
 		},
 		exercise: async ({ context }) => {
 			const emit = (attemptId: string, seq: number) =>
-				new NdjsonEventSink(context).emit({
-					v: 1,
-					kind: "attempt.start",
-					runId: context.runId,
-					producerId: "test-producer",
-					attemptId,
-					testId: `test-${attemptId}`,
-					title: "test title",
-					seq,
-					timestamp: new Date().toISOString(),
-				});
+				new NdjsonEventSink(context).emit(
+					attemptStart(context, attemptId, seq),
+				);
 			await captureOutcome(() => emit("first", 0));
 			await startManifest(context);
 			await captureOutcome(() => emit("second", 1));
@@ -834,10 +816,7 @@ test(
 			await chmod(runDirectory, 0o555);
 			scope.defer("restore events directory", () => chmod(events, 0o755));
 			scope.defer("restore run directory", () => chmod(runDirectory, 0o755));
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			return {
 				context,
 				events,
@@ -848,17 +827,7 @@ test(
 		},
 		exercise: async ({ context, runDirectory, sink }) => {
 			const emit = (attemptId: string, seq: number) =>
-				sink.emit({
-					v: 1,
-					kind: "attempt.start",
-					runId: context.runId,
-					producerId: "test-producer",
-					attemptId,
-					testId: `test-${attemptId}`,
-					title: "test title",
-					seq,
-					timestamp: new Date().toISOString(),
-				});
+				sink.emit(attemptStart(context, attemptId, seq));
 			const failures = [await captureOutcome(() => emit("first", 0))];
 			await chmod(runDirectory, 0o755);
 			failures.push(await captureOutcome(() => emit("second", 1)));
@@ -908,10 +877,7 @@ test(
 			await rm(events, { recursive: true, force: true });
 			await chmod(runDirectory, 0o555);
 			scope.defer("restore run directory", () => chmod(runDirectory, 0o755));
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			return {
 				context,
 				events,
@@ -921,17 +887,8 @@ test(
 			};
 		},
 		exercise: async ({ context, events, runDirectory, sink }) => {
-			const event = (attemptId: string, seq: number) => ({
-				v: 1 as const,
-				kind: "attempt.start" as const,
-				runId: context.runId,
-				producerId: "test-producer",
-				attemptId,
-				testId: `test-${attemptId}`,
-				title: "test title",
-				seq,
-				timestamp: new Date().toISOString(),
-			});
+			const event = (attemptId: string, seq: number) =>
+				attemptStart(context, attemptId, seq);
 			const outcome = await captureOutcome(() => sink.emit(event("first", 0)));
 			await chmod(runDirectory, 0o755);
 			await sink.emit(event("second", 1));
@@ -965,22 +922,10 @@ test(
 			const runDirectory = resolve(outputDir, context.runId);
 			const events = resolve(runDirectory, "events");
 			const sink = new NdjsonEventSink(context);
-			const event = (attemptId: string, seq: number) => ({
-				v: 1 as const,
-				kind: "attempt.start" as const,
-				runId: context.runId,
-				producerId: "test-producer",
-				attemptId,
-				testId: `test-${attemptId}`,
-				title: "test title",
-				seq,
-				timestamp: new Date().toISOString(),
-			});
+			const event = (attemptId: string, seq: number) =>
+				attemptStart(context, attemptId, seq);
 			await sink.emit(event("first", 0));
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			return { context, runDirectory, events, sink, event, reportingError };
 		},
 		exercise: async ({ context, runDirectory, events, sink, event }) => {
@@ -1028,10 +973,7 @@ test(
 				`producer-${process.pid}-${threadId}.ndjson`,
 			);
 			await mkdir(producerPath);
-			const reportingError = vi
-				.spyOn(console, "error")
-				.mockImplementation(() => undefined);
-			scope.defer("restore console error", () => reportingError.mockRestore());
+			const reportingError = captureReportingErrors(scope);
 			const sink = new NdjsonEventSink(context);
 			const event = {
 				v: 1 as const,
@@ -1099,6 +1041,9 @@ test(
 				outputDir,
 			);
 			await reporter.onTestRunStart?.([]);
+			return { context, reporter, reportingError };
+		},
+		exercise: async ({ reporter }) => {
 			await reporter.onTestCaseResult?.({
 				id: "test-1",
 				fullName: "downloads a report",
@@ -1106,24 +1051,13 @@ test(
 				result: () => ({ state: "pending", errors: undefined }),
 			} as Parameters<NonNullable<typeof reporter.onTestCaseResult>>[0]);
 			await reporter.onTestRunEnd?.([], [], "passed");
-			return { context, reportingError };
 		},
-		exercise: async ({ context }) => {
-			const runnerPath = resolve(
-				context.outputDir,
-				context.runId,
-				"events",
-				"runner.ndjson",
-			);
-			try {
-				await readFile(runnerPath, "utf8");
-				return { runnerResultExists: true };
-			} catch {
-				return { runnerResultExists: false };
-			}
-		},
-		verify: ({ runnerResultExists }, { reportingError }) => {
-			expect(runnerResultExists).toBe(false);
+		verify: async (_, { context, reportingError }) => {
+			const directory = resolve(context.outputDir, context.runId);
+			expect((await readManifest(directory)).status).toBe("complete");
+			await expect(
+				readFile(resolve(directory, "events", "runner.ndjson")),
+			).rejects.toMatchObject({ code: "ENOENT" });
 			expect(reportingError).not.toHaveBeenCalled();
 		},
 	}),
