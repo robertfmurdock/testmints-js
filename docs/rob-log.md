@@ -119,4 +119,15 @@ While reviewing reporting, Codex proposed simplifying the filesystem setup in th
 The current interface can be part of the problem. For example, checking how a reporter handles
 a pending result should not require configuring a Vite plugin. Keep an example that proves
 the plugin installs the reporter and exercise result variations on the reporter itself.
-See [shape each scenario](project-philosophy.md#shape-each-scenario).
+See [design feedback](project-philosophy.md#treat-hard-to-write-tests-as-design-feedback).
+
+## 2026-12-25 — Subsystem design and testability
+
+After the reporting refactor, RoB reflected on what made the examples easier to write and read.
+
+> clean subsystem factoring makes a big difference in clear testability of code. maybe thst should be in guidance somehow
+
+The reporter examples used to construct a Vite configuration to reach a decision about a
+test result. Extracting the reporter made its inputs visible and let the examples call it
+directly. Hiding the configuration in a helper would have left that dependency in place.
+See [treat hard-to-write tests as design feedback](project-philosophy.md#treat-hard-to-write-tests-as-design-feedback).

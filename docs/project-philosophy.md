@@ -59,11 +59,18 @@ contract. Arrange meaningful inputs once and carry them through exercise into ve
 than restating them as disconnected literals. Helpers may arrange reusable worlds or name stable
 assertions, but should leave the subject action visible.
 
-When many variations travel through the whole system, ask which subsystem decides the outcome.
-Consider refactoring production code so that subsystem can be exercised directly. Keep examples
-through the wider interface for the interactions that matter there. For example, run Vitest to
-show that the plugin installs a reporter alongside the user’s own. Give a pending result directly
-to the reporter to show what it records. See [RoB’s guidance](rob-log.md#2026-12-25--where-to-exercise-variations).
+### Treat hard-to-write tests as design feedback
+
+When a simple rule takes elaborate setup to demonstrate, look at the production code before
+adding another test helper. Which subsystem owns the decision? What inputs does it need, and
+how can a caller observe the outcome? If those answers are hard to see, consider factoring the
+code so the decision and the state it depends on live together behind a small interface.
+
+Exercise [variations](rob-log.md#2026-12-25--where-to-exercise-variations) directly on that
+subsystem. Keep wider examples for behavior that depends on the parts working together.
+Give the reporter a pending result to show what it records. Run Vitest to show that the plugin
+installs the reporter alongside the user’s own. Both examples should make it clear
+[why the boundary fits the question](rob-log.md#2026-12-25--subsystem-design-and-testability).
 
 ### Prefer structure over comments
 
